@@ -8,6 +8,8 @@ import RichTextRenderer from '../../components/ui/RichTextRenderer';
 import type { BeritaItem } from '../../types';
 import { ScrollReveal, TiltSpotlightCard } from '../../components/motion/MotionPrimitives';
 import { fetchBerita, subscribeToTableChanges } from '../../services/dataClient';
+import { usePageSeo } from '../../components/shared/RouteSeoManager';
+import { buildCanonicalUrl, resolveAbsoluteMediaUrl, SITE_NAME, SITE_ORGANIZATION, SITE_URL } from '../../config/site';
 
 function formatDate(d: string) {
   const parsed = new Date(d);
@@ -42,6 +44,37 @@ export default function BeritaDetailPage() {
 
   const berita = articles.find((b) => b.slug === slug);
   const related = articles.filter((b) => b.slug !== slug).slice(0, 3);
+
+  usePageSeo(
+    berita
+      ? {
+          title: `${berita.title} — Berita OPDIM VISTARA | opdim.my.id`,
+          description: berita.excerpt || `${berita.title} — Warta resmi OPDIM VISTARA MAM Unggulan Kota Gorontalo.`,
+          path: `/beranda/berita/${berita.slug}`,
+          ogType: 'article',
+          image: berita.thumbnail,
+          imageAlt: berita.title,
+          jsonLd: {
+            '@context': 'https://schema.org',
+            '@type': 'NewsArticle',
+            headline: berita.title,
+            description: berita.excerpt,
+            datePublished: berita.date,
+            author: {
+              '@type': 'Person',
+              name: berita.author || SITE_NAME,
+            },
+            publisher: {
+              '@type': 'Organization',
+              name: SITE_ORGANIZATION,
+              url: `${SITE_URL}/`,
+            },
+            mainEntityOfPage: buildCanonicalUrl(`/beranda/berita/${berita.slug}`),
+            image: [resolveAbsoluteMediaUrl(berita.thumbnail)],
+          },
+        }
+      : null
+  );
 
   if (isLoading) {
     return (

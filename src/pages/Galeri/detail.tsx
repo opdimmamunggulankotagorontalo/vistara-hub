@@ -8,6 +8,7 @@ import type { GaleriItem } from '../../types';
 import { ScrollReveal } from '../../components/motion/MotionPrimitives';
 import { useMotionSystem } from '../../components/motion/MotionProvider';
 import { fetchGaleri, subscribeToTableChanges } from '../../services/dataClient';
+import { usePageSeo } from '../../components/shared/RouteSeoManager';
 
 export default function GaleriDetailPage() {
   const { reducedMotion } = useMotionSystem();
@@ -36,6 +37,19 @@ export default function GaleriDetailPage() {
   }, []);
 
   const album = albums.find((g) => g.slug === slug);
+
+  usePageSeo(
+    album
+      ? {
+          title: `${album.title} — Galeri OPDIM VISTARA | opdim.my.id`,
+          description: album.description || `Album dokumentasi kegiatan ${album.title} OPDIM VISTARA.`,
+          path: `/beranda/galeri/${album.slug}`,
+          ogType: 'article',
+          image: album.coverImage,
+          imageAlt: album.title,
+        }
+      : null
+  );
 
   const [showAll, setShowAll] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);

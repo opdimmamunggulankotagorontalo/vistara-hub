@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="id">
+<html lang="id" prefix="og: https://ogp.me/ns#">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -12,10 +12,12 @@
     />
     <meta
       name="keywords"
-      content="OPDIM VISTARA, MAM Unggulan Kota Gorontalo, Aspirasi Siswa, Program Kerja OPDIM, VISTARA Hub, TARA"
+      content="OPDIM VISTARA, opdim.my.id, MAM Unggulan Kota Gorontalo, Aspirasi Siswa, Program Kerja OPDIM, VISTARA Hub, TARA"
     />
     <meta name="author" content="OPDIM VISTARA MAM Unggulan Kota Gorontalo" />
     <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://opdim.my.id/" />
+    <link rel="sitemap" type="application/xml" title="Sitemap" href="https://opdim.my.id/sitemap.xml" />
 
     <!-- Purple Tab / Browser Bar & PWA Meta -->
     <meta name="theme-color" content="#2D1B69" />
@@ -36,6 +38,7 @@
     <meta property="og:type" content="website" />
     <meta property="og:locale" content="id_ID" />
     <meta property="og:site_name" content="OPDIM VISTARA" />
+    <meta property="og:url" content="https://opdim.my.id/" />
     <meta
       property="og:title"
       content="OPDIM VISTARA — Portal Digital Resmi MAM Unggulan Kota Gorontalo"
@@ -44,8 +47,8 @@
       property="og:description"
       content="Suarakan aspirasi, pantau program kerja, berita, galeri, dan agenda resmi OPDIM VISTARA 2026–2027. Satu Pilihan, Seribu Perubahan."
     />
-    <meta property="og:image" content="/og-image.png" />
-    <meta property="og:image:secure_url" content="/og-image.png" />
+    <meta property="og:image" content="https://opdim.my.id/og-image.png" />
+    <meta property="og:image:secure_url" content="https://opdim.my.id/og-image.png" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
@@ -56,6 +59,8 @@
 
     <!-- Twitter / X Social Cards -->
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:domain" content="opdim.my.id" />
+    <meta name="twitter:url" content="https://opdim.my.id/" />
     <meta
       name="twitter:title"
       content="OPDIM VISTARA — Portal Digital Resmi MAM Unggulan Kota Gorontalo"
@@ -64,7 +69,7 @@
       name="twitter:description"
       content="Suarakan aspirasi, pantau program kerja, berita, galeri, dan agenda resmi OPDIM VISTARA 2026–2027."
     />
-    <meta name="twitter:image" content="/og-image.png" />
+    <meta name="twitter:image" content="https://opdim.my.id/og-image.png" />
     <meta
       name="twitter:image:alt"
       content="Tampilan Portal Digital Resmi OPDIM VISTARA MAM Unggulan Kota Gorontalo"
@@ -74,22 +79,63 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "WebApplication",
-        "name": "OPDIM VISTARA",
-        "alternateName": "VISTARA Hub",
-        "applicationCategory": "EducationalApplication",
-        "operatingSystem": "All",
-        "inLanguage": "id",
-        "description": "Platform digital resmi Organisasi Peserta Didik Intra Madrasah (OPDIM) MAM Unggulan Kota Gorontalo periode 2026–2027.",
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "IDR"
-        },
-        "publisher": {
-          "@type": "Organization",
-          "name": "OPDIM VISTARA MAM Unggulan Kota Gorontalo"
-        }
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://opdim.my.id/#organization",
+            "name": "OPDIM VISTARA MAM Unggulan Kota Gorontalo",
+            "alternateName": "OPDIM VISTARA",
+            "url": "https://opdim.my.id/",
+            "email": "opdimmamunggulankotagorontalo@gmail.com",
+            "logo": {
+              "@type": "ImageObject",
+              "url": "https://opdim.my.id/logo-vistara-full.png"
+            },
+            "address": {
+              "@type": "PostalAddress",
+              "streetAddress": "Jl. K. H. Ahmad Dahlan No.1, Limba U I",
+              "addressLocality": "Kota Gorontalo",
+              "addressRegion": "Gorontalo",
+              "postalCode": "96135",
+              "addressCountry": "ID"
+            }
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://opdim.my.id/#website",
+            "url": "https://opdim.my.id/",
+            "name": "OPDIM VISTARA",
+            "alternateName": "VISTARA Hub",
+            "inLanguage": "id-ID",
+            "publisher": {
+              "@id": "https://opdim.my.id/#organization"
+            },
+            "potentialAction": {
+              "@type": "SearchAction",
+              "target": "https://opdim.my.id/beranda/berita?q={search_term_string}",
+              "query-input": "required name=search_term_string"
+            }
+          },
+          {
+            "@type": "WebApplication",
+            "@id": "https://opdim.my.id/#webapp",
+            "name": "OPDIM VISTARA",
+            "alternateName": "VISTARA Hub",
+            "url": "https://opdim.my.id/",
+            "applicationCategory": "EducationalApplication",
+            "operatingSystem": "All",
+            "inLanguage": "id",
+            "description": "Platform digital resmi Organisasi Peserta Didik Intra Madrasah (OPDIM) MAM Unggulan Kota Gorontalo periode 2026–2027.",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "IDR"
+            },
+            "publisher": {
+              "@id": "https://opdim.my.id/#organization"
+            }
+          }
+        ]
       }
     </script>
 

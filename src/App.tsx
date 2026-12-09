@@ -4,6 +4,7 @@ import Layout from './components/layout/Layout';
 import { MotionProvider, useMotionSystem } from './components/motion/MotionProvider';
 import { LoadingState } from './components/ui';
 import TaraNotificationManager from './components/pwa/TaraNotificationManager';
+import RouteSeoManager from './components/shared/RouteSeoManager';
 
 // Eager primary landing route for instant first paint
 import Beranda from './pages/Beranda';
@@ -98,6 +99,7 @@ export default function App() {
     <MotionProvider>
       <BrowserRouter>
         <ScrollToTop />
+        <RouteSeoManager />
         <TaraNotificationManager />
         <Routes>
           <Route

@@ -4,13 +4,25 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
-import { INITIAL_ANGGOTA_OPDIM } from './src/data/anggotaSeed';
+import { INITIAL_ANGGOTA_OPDIM } from './src/data/anggotaSeed.ts';
+import { programKerjaData } from './src/data/index.ts';
+import {
+  DEFAULT_OG_IMAGE_ALT,
+  DEFAULT_OG_IMAGE_URL,
+  SITE_URL,
+  STATIC_ROUTE_SEO,
+  getRouteSeoFallback,
+  normalizeSitePath,
+  resolveAbsoluteMediaUrl,
+  type RouteSeoMeta,
+} from './src/config/site.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
+const CANONICAL_ORIGIN = (process.env.SITE_URL || SITE_URL).trim().replace(/\/+$/, '');
 
 type AdminRole = 'root' | 'inti' | 'komisi4' | 'komisi5';
 
@@ -2100,6 +2112,248 @@ async function startServer() {
     }
   });
 
+  // ── SEO: Robots.txt, Dynamic Sitemap.xml & OpenGraph HTML ───
+  const escapeHtmlAttr = (value: string): string =>
+    value
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
+  const escapeXml = (value: string): string =>
+    value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+  const resolveServerRouteSeo = (reqPath: string): RouteSeoMeta => {
+    const normalized = normalizeSitePath(reqPath);
+
+    const beritaMatch = /^\/beranda\/berita\/([^/]+)$/.exec(normalized);
+    if (beritaMatch) {
+      const slug = decodeURIComponent(beritaMatch[1]);
+      const row = db
+        .prepare('SELECT slug, title, excerpt, thumbnail FROM berita WHERE slug = ? LIMIT 1')
+        .get(slug) as { slug: string; title: string; excerpt: string; thumbnail: string | null } | undefined;
+      if (row) {
+        return {
+          title: `${row.title} — Berita OPDIM VISTARA | opdim.my.id`,
+          description: row.excerpt || `${row.title} — Warta resmi OPDIM VISTARA MAM Unggulan Kota Gorontalo.`,
+          path: `/beranda/berita/${row.slug}`,
+          ogType: 'article',
+          image: row.thumbnail ?? undefined,
+          imageAlt: row.title,
+        };
+      }
+    }
+
+    const prestasiMatch = /^\/beranda\/prestasi\/([^/]+)$/.exec(normalized);
+    if (prestasiMatch) {
+      const slug = decodeURIComponent(prestasiMatch[1]);
+      const row = db
+        .prepare('SELECT slug, title, tingkat, peraih, tahun, penyelenggara, thumbnail FROM prestasi WHERE slug = ? LIMIT 1')
+        .get(slug) as
+        | {
+            slug: string;
+            title: string;
+            tingkat: string;
+            peraih: string;
+            tahun: string;
+            penyelenggara: string;
+            thumbnail: string | null;
+          }
+        | undefined;
+      if (row) {
+        return {
+          title: `${row.title} — Prestasi OPDIM VISTARA | opdim.my.id`,
+          description: `Capaian prestasi ${row.title} oleh ${row.peraih} tingkat ${row.tingkat} (${row.tahun}) — ${row.penyelenggara}.`,
+          path: `/beranda/prestasi/${row.slug}`,
+          ogType: 'article',
+          image: row.thumbnail ?? undefined,
+          imageAlt: row.title,
+        };
+      }
+    }
+
+    const galeriMatch = /^\/beranda\/galeri\/([^/]+)$/.exec(normalized);
+    if (galeriMatch) {
+      const slug = decodeURIComponent(galeriMatch[1]);
+      const row = db
+        .prepare('SELECT slug, title, description, cover_image FROM gallery WHERE slug = ? LIMIT 1')
+        .get(slug) as { slug: string; title: string; description: string; cover_image: string } | undefined;
+      if (row) {
+        return {
+          title: `${row.title} — Galeri OPDIM VISTARA | opdim.my.id`,
+          description: row.description || `Album dokumentasi kegiatan ${row.title} OPDIM VISTARA.`,
+          path: `/beranda/galeri/${row.slug}`,
+          ogType: 'article',
+          image: row.cover_image || undefined,
+          imageAlt: row.title,
+        };
+      }
+    }
+
+    const prokerMatch = /^\/beranda\/program-kerja\/([^/]+)$/.exec(normalized);
+    if (prokerMatch) {
+      const slug = decodeURIComponent(prokerMatch[1]);
+      const proker = programKerjaData.find((p) => p.slug === slug);
+      if (proker) {
+        return {
+          title: `${proker.title} — Program Kerja OPDIM VISTARA | opdim.my.id`,
+          description: proker.description || `${proker.title} (${proker.komisi}) — Program Kerja OPDIM VISTARA 2026–2027.`,
+          path: `/beranda/program-kerja/${proker.slug}`,
+          ogType: 'article',
+        };
+      }
+    }
+
+    const lacakMatch = /^\/beranda\/aspirasi\/lacak\/([^/]+)$/.exec(normalized);
+    if (lacakMatch) {
+      const code = decodeURIComponent(lacakMatch[1]).trim().toUpperCase();
+      return {
+        title: `Lacak Aspirasi ${code} — OPDIM VISTARA | opdim.my.id`,
+        description: `Pelacakan status tindak lanjut aspirasi siswa ${code} di portal resmi OPDIM VISTARA.`,
+        path: `/beranda/aspirasi/lacak/${encodeURIComponent(code)}`,
+        ogType: 'article',
+        robots: 'noindex, follow',
+      };
+    }
+
+    return getRouteSeoFallback(normalized);
+  };
+
+  const replaceMetaTag = (
+    html: string,
+    attrName: 'name' | 'property',
+    attrVal: string,
+    content: string
+  ): string => {
+    const escaped = escapeHtmlAttr(content);
+    const regex = new RegExp(
+      `(<meta\\s+[^>]*${attrName}=["']${attrVal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'][^>]*content=["'])([^"']*)(["'][^>]*>)`,
+      'i'
+    );
+    if (regex.test(html)) {
+      return html.replace(regex, `$1${escaped}$3`);
+    }
+    const reversedRegex = new RegExp(
+      `(<meta\\s+[^>]*content=["'])([^"']*)(["'][^>]*${attrName}=["']${attrVal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'][^>]*>)`,
+      'i'
+    );
+    if (reversedRegex.test(html)) {
+      return html.replace(reversedRegex, `$1${escaped}$3`);
+    }
+    return html;
+  };
+
+  const injectSeoIntoHtml = (html: string, reqPath: string): string => {
+    const seo = resolveServerRouteSeo(reqPath);
+    const canonicalUrl = seo.path === '/' ? `${CANONICAL_ORIGIN}/` : `${CANONICAL_ORIGIN}${seo.path}`;
+    const rawMedia = resolveAbsoluteMediaUrl(seo.image);
+    const ogImage =
+      rawMedia === DEFAULT_OG_IMAGE_URL
+        ? `${CANONICAL_ORIGIN}/og-image.png`
+        : rawMedia.startsWith(SITE_URL)
+          ? `${CANONICAL_ORIGIN}${rawMedia.slice(SITE_URL.length)}`
+          : rawMedia;
+    const ogImageAlt = seo.imageAlt || seo.title || DEFAULT_OG_IMAGE_ALT;
+    const robots = seo.robots || 'index, follow';
+    const ogType = seo.ogType || 'website';
+
+    let out = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(seo.title)}</title>`);
+    out = out.replace(
+      /(<link\s+[^>]*rel=["']canonical["'][^>]*href=["'])([^"']*)(["'][^>]*>)/i,
+      `$1${escapeHtmlAttr(canonicalUrl)}$3`
+    );
+
+    out = replaceMetaTag(out, 'name', 'description', seo.description);
+    out = replaceMetaTag(out, 'name', 'robots', robots);
+    out = replaceMetaTag(out, 'property', 'og:type', ogType);
+    out = replaceMetaTag(out, 'property', 'og:url', canonicalUrl);
+    out = replaceMetaTag(out, 'property', 'og:title', seo.title);
+    out = replaceMetaTag(out, 'property', 'og:description', seo.description);
+    out = replaceMetaTag(out, 'property', 'og:image', ogImage);
+    out = replaceMetaTag(out, 'property', 'og:image:secure_url', ogImage);
+    out = replaceMetaTag(out, 'property', 'og:image:alt', ogImageAlt);
+    out = replaceMetaTag(out, 'name', 'twitter:url', canonicalUrl);
+    out = replaceMetaTag(out, 'name', 'twitter:title', seo.title);
+    out = replaceMetaTag(out, 'name', 'twitter:description', seo.description);
+    out = replaceMetaTag(out, 'name', 'twitter:image', ogImage);
+    out = replaceMetaTag(out, 'name', 'twitter:image:alt', ogImageAlt);
+
+    return out;
+  };
+
+  app.get('/robots.txt', (_req, res) => {
+    res.type('text/plain').send(
+      `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\n\nSitemap: ${CANONICAL_ORIGIN}/sitemap.xml\n`
+    );
+  });
+
+  app.get('/sitemap.xml', (_req, res) => {
+    try {
+      const urls: Array<{ loc: string; changefreq: string; priority: string }> = Object.values(
+        STATIC_ROUTE_SEO
+      ).map((entry) => ({
+        loc: entry.path === '/' ? `${CANONICAL_ORIGIN}/` : `${CANONICAL_ORIGIN}${entry.path}`,
+        changefreq: entry.path === '/' || entry.path === '/beranda' ? 'daily' : 'weekly',
+        priority: entry.path === '/' || entry.path === '/beranda' ? '1.0' : '0.8',
+      }));
+
+      for (const proker of programKerjaData) {
+        urls.push({
+          loc: `${CANONICAL_ORIGIN}/beranda/program-kerja/${encodeURIComponent(proker.slug)}`,
+          changefreq: 'monthly',
+          priority: '0.7',
+        });
+      }
+
+      const beritaRows = db.prepare('SELECT slug FROM berita ORDER BY created_at DESC').all() as Array<{ slug: string }>;
+      for (const row of beritaRows) {
+        urls.push({
+          loc: `${CANONICAL_ORIGIN}/beranda/berita/${encodeURIComponent(row.slug)}`,
+          changefreq: 'weekly',
+          priority: '0.7',
+        });
+      }
+
+      const galeriRows = db.prepare('SELECT slug FROM gallery ORDER BY created_at DESC').all() as Array<{ slug: string }>;
+      for (const row of galeriRows) {
+        urls.push({
+          loc: `${CANONICAL_ORIGIN}/beranda/galeri/${encodeURIComponent(row.slug)}`,
+          changefreq: 'monthly',
+          priority: '0.6',
+        });
+      }
+
+      const prestasiRows = db.prepare('SELECT slug FROM prestasi ORDER BY created_at DESC').all() as Array<{ slug: string }>;
+      for (const row of prestasiRows) {
+        urls.push({
+          loc: `${CANONICAL_ORIGIN}/beranda/prestasi/${encodeURIComponent(row.slug)}`,
+          changefreq: 'monthly',
+          priority: '0.7',
+        });
+      }
+
+      const xml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        ...urls.map(
+          (u) =>
+            `  <url>\n    <loc>${escapeXml(u.loc)}</loc>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
+        ),
+        '</urlset>',
+      ].join('\n');
+
+      res.type('application/xml').send(xml);
+    } catch (error) {
+      console.error('GET /sitemap.xml failed:', error);
+      res.status(500).send('Failed to generate sitemap');
+    }
+  });
+
   // ── Vite Dev Middleware / Production Static Serve ───────────
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
@@ -2136,10 +2390,19 @@ async function startServer() {
           chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
         }
         const raw = Buffer.concat(chunks).toString('utf8');
-        const patched = raw.replace(
-          'transport.connect(createHMRHandler(handleMessage));',
-          '/* HMR WebSocket disabled */'
-        );
+        const patched = raw
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR WebSocket disabled */'
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("send was called before connect");',
+            'else return;'
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("invoke was called before connect");',
+            'else return;'
+          );
         res.removeHeader('Content-Length');
         res.setHeader('Content-Length', Buffer.byteLength(patched, 'utf8'));
         res.write = origWrite;
@@ -2151,12 +2414,52 @@ async function startServer() {
       next();
     });
 
+    app.use(async (req, res, next) => {
+      if (req.method !== 'GET') {
+        next();
+        return;
+      }
+      const reqPath = req.path;
+      if (
+        reqPath.startsWith('/api/') ||
+        reqPath.startsWith('/uploads/') ||
+        reqPath.startsWith('/@') ||
+        reqPath.startsWith('/src/') ||
+        reqPath.startsWith('/node_modules/') ||
+        reqPath === '/dev-sw.js' ||
+        reqPath === '/manifest.webmanifest' ||
+        path.extname(reqPath)
+      ) {
+        next();
+        return;
+      }
+      const accept = String(req.headers.accept || '');
+      const ua = String(req.headers['user-agent'] || '');
+      const isHtmlOrBot =
+        accept.includes('text/html') ||
+        /bot|crawl|spider|whatsapp|facebookexternalhit|telegram|twitterbot|discord|slack|linkedin/i.test(ua);
+      if (!isHtmlOrBot) {
+        next();
+        return;
+      }
+      try {
+        const rawHtml = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const withSeo = injectSeoIntoHtml(transformed, reqPath);
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').end(withSeo);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.join(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('/{*path}', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    const distIndexHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf-8');
+    app.use(express.static(distDir, { index: false }));
+    app.get('/{*path}', (req, res) => {
+      const withSeo = injectSeoIntoHtml(distIndexHtml, req.path);
+      res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(withSeo);
     });
   }
 

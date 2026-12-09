@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Share2, MessageCircle, Link2, Check } from 'lucide-react';
+import { buildCanonicalUrl } from '../../config/site';
 import { buildWhatsAppShareUrl, shareContent, type SharePayload } from '../../utils/shareUtils';
 
 interface ShareButtonsProps {
@@ -19,10 +20,7 @@ export default function ShareButtons({
 }: ShareButtonsProps) {
   const [feedback, setFeedback] = useState<'idle' | 'copied' | 'shared'>('idle');
 
-  const resolvedUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}${path.startsWith('/') ? path : `/${path}`}`
-      : path;
+  const resolvedUrl = buildCanonicalUrl(path);
 
   const payload: SharePayload = {
     title,

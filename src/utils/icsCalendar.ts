@@ -78,7 +78,7 @@ export function parseEventWitaRange(dateStr: string, timeStr: string): {
 
 export function generateEventIcs(event: EventItem, dtStampDate = new Date()): string {
   const { startUtc, endUtc } = parseEventWitaRange(event.date, event.time);
-  const uid = `${event.slug || event.id}@vistara.opdim.mam.id`;
+  const uid = `${event.slug || event.id}@opdim.my.id`;
 
   const lines: string[] = [
     'BEGIN:VCALENDAR',

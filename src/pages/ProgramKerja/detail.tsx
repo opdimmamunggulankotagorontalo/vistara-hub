@@ -7,10 +7,22 @@ import { PageHeader } from '../../components/shared/PageHeader';
 import { StatusBadge } from '../../components/ui';
 import { programKerjaData } from '../../data';
 import { ScrollReveal, TiltSpotlightCard } from '../../components/motion/MotionPrimitives';
+import { usePageSeo } from '../../components/shared/RouteSeoManager';
 
 export default function ProgramKerjaDetailPage() {
   const { slug } = useParams<{ slug: string }>();
   const proker = programKerjaData.find((p) => p.slug === slug);
+
+  usePageSeo(
+    proker
+      ? {
+          title: `${proker.title} — Program Kerja OPDIM VISTARA | opdim.my.id`,
+          description: proker.description || `${proker.title} (${proker.komisi}) — Program Kerja OPDIM VISTARA 2026–2027.`,
+          path: `/beranda/program-kerja/${proker.slug}`,
+          ogType: 'article',
+        }
+      : null
+  );
 
   if (!proker) {
     return (

@@ -168,7 +168,7 @@ async function queueDaily() {
 }
 async function dispatch() {
   const secrets = await getSecrets();
-  webpush.setVapidDetails("https://vistara-hub.vercel.app", secrets.vapid_public_key, secrets.vapid_private_key);
+  webpush.setVapidDetails("https://opdim.my.id", secrets.vapid_public_key, secrets.vapid_private_key);
   const { data: jobs, error: claimError } = await db.rpc("tara_claim_push_jobs", { p_limit: 15 });
   if (claimError) throw claimError;
   const claimed = jobs ?? [];

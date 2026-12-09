@@ -8,6 +8,7 @@ import RichTextRenderer from '../../components/ui/RichTextRenderer';
 import type { PrestasiItem } from '../../types';
 import { fetchPrestasiBySlug, subscribeToTableChanges } from '../../services/dataClient';
 import { ScrollReveal } from '../../components/motion/MotionPrimitives';
+import { usePageSeo } from '../../components/shared/RouteSeoManager';
 
 export default function PrestasiDetail() {
   const { slug } = useParams<{ slug: string }>();
@@ -36,6 +37,19 @@ export default function PrestasiDetail() {
       unsub();
     };
   }, [slug]);
+
+  usePageSeo(
+    item
+      ? {
+          title: `${item.title} — Prestasi OPDIM VISTARA | opdim.my.id`,
+          description: `Capaian prestasi ${item.title} oleh ${item.peraih} tingkat ${item.tingkat} (${item.tahun}) — ${item.penyelenggara}.`,
+          path: `/beranda/prestasi/${item.slug}`,
+          ogType: 'article',
+          image: item.thumbnail,
+          imageAlt: item.title,
+        }
+      : null
+  );
 
   if (isLoading) {
     return (

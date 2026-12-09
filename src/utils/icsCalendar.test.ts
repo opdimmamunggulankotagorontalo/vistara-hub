@@ -41,7 +41,7 @@ test('generateEventIcs produces RFC 5545 compliant CRLF VCALENDAR payload', () =
 
   assert.ok(ics.includes('\r\n'));
   assert.ok(ics.startsWith('BEGIN:VCALENDAR\r\n'));
-  assert.ok(ics.includes('UID:pelantikan-pengurus-vistara@vistara.opdim.mam.id\r\n'));
+  assert.ok(ics.includes('UID:pelantikan-pengurus-vistara@opdim.my.id\r\n'));
   assert.ok(ics.includes('DTSTAMP:20261001T000000Z\r\n'));
   assert.ok(ics.includes('DTSTART:20261015T000000Z\r\n'));
   assert.ok(ics.includes('DTEND:20261015T040000Z\r\n'));

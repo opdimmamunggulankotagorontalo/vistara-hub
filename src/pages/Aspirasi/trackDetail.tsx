@@ -15,6 +15,7 @@ import { EmptyState, LoadingState } from '../../components/ui';
 import ShareButtons from '../../components/ui/ShareButtons';
 import type { AspirasiRecord } from '../../types';
 import { subscribeToTableChanges, trackAspirasi } from '../../services/dataClient';
+import { usePageSeo } from '../../components/shared/RouteSeoManager';
 
 const STATUS_STEPS = [
   { key: 'Diterima', shortLabel: 'Diterima', label: 'Diterima', desc: 'Aspirasi masuk ke antrean resmi Komisi 4.' },
@@ -59,6 +60,26 @@ export default function AspirasiTrackDetailPage() {
 
   const isLoading = loadedState.code !== decodedCode;
   const record = isLoading ? null : loadedState.record;
+
+  usePageSeo(
+    record
+      ? {
+          title: `Lacak Aspirasi ${record.kodeLacak} — ${record.judul} | opdim.my.id`,
+          description: `Status tindak lanjut aspirasi ${record.kodeLacak}: ${record.status}. ${record.kategori} — OPDIM VISTARA.`,
+          path: `/beranda/aspirasi/lacak/${encodeURIComponent(record.kodeLacak)}`,
+          ogType: 'article',
+          robots: 'noindex, follow',
+        }
+      : decodedCode
+        ? {
+            title: `Lacak Aspirasi ${decodedCode} — OPDIM VISTARA | opdim.my.id`,
+            description: `Pelacakan status tindak lanjut aspirasi siswa ${decodedCode} di portal resmi OPDIM VISTARA.`,
+            path: `/beranda/aspirasi/lacak/${encodeURIComponent(decodedCode)}`,
+            ogType: 'website',
+            robots: 'noindex, follow',
+          }
+        : null
+  );
 
   useEffect(() => {
     let active = true;

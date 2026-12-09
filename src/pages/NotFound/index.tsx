@@ -3,9 +3,17 @@ import { Home, Compass } from 'lucide-react';
 import { motion } from 'motion/react';
 import { MagneticWrapper, SplitText } from '../../components/motion/MotionPrimitives';
 import { useMotionSystem } from '../../components/motion/MotionProvider';
+import { usePageSeo } from '../../components/shared/RouteSeoManager';
 
 export default function NotFound() {
   const { reducedMotion } = useMotionSystem();
+
+  usePageSeo({
+    title: 'Halaman Tidak Ditemukan (404) — OPDIM VISTARA | opdim.my.id',
+    description: 'Halaman yang Anda cari tidak tersedia di portal resmi OPDIM VISTARA (opdim.my.id).',
+    path: '/beranda',
+    robots: 'noindex, nofollow',
+  });
 
   return (
     <div
