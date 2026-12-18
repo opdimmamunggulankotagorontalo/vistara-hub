@@ -8,7 +8,6 @@ import {
   requestTaraNotificationPermission,
   setNotifBannerDismissed,
   TARA_NOTIF_ICON,
-  TARA_NOTIF_STATE_EVENT,
   showTaraNotification,
 } from '../../services/taraNotifications';
 
@@ -77,19 +76,6 @@ export function PWAInstallBanner() {
   );
   const [notifDismissed, setNotifDismissed] = useState<boolean>(() => isNotifBannerDismissed());
   const [isRequestingNotif, setIsRequestingNotif] = useState(false);
-
-  useEffect(() => {
-    const syncNotif = () => {
-      setNotifPerm(getNotificationPermissionState());
-      setNotifDismissed(isNotifBannerDismissed());
-    };
-    window.addEventListener(TARA_NOTIF_STATE_EVENT, syncNotif);
-    window.addEventListener('focus', syncNotif);
-    return () => {
-      window.removeEventListener(TARA_NOTIF_STATE_EVENT, syncNotif);
-      window.removeEventListener('focus', syncNotif);
-    };
-  }, []);
 
   const canShowInstall = !isInstalled && !installDismissed && (isInstallable || isIOS);
   const canShowNotifPrompt = !canShowInstall && notifPerm === 'default' && !notifDismissed;

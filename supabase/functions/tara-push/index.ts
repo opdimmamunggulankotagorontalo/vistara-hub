@@ -125,17 +125,8 @@ async function adminAction(action: string, body: Record<string, unknown>, req: R
     const komisi4DeviceCount = (komisi4Subs ?? []).filter(
       (s) => s.admin_account_id && activeIds.has(s.admin_account_id)
     ).length;
-    const { count: totalDeviceCount } = await db
-      .from("tara_push_subscriptions")
-      .select("id", { count: "exact", head: true })
-      .eq("is_active", true);
 
-    return reply({
-      deviceLinked,
-      deviceRole,
-      komisi4DeviceCount,
-      totalDeviceCount: Number(totalDeviceCount ?? 0),
-    });
+    return reply({ deviceLinked, deviceRole, komisi4DeviceCount });
   }
 
   if (action === "admin-test-aspirasi-push") {
@@ -398,45 +389,6 @@ async function dispatch() {
   return { claimed: claimed.length, sent, failed, activeDevices: devices.length };
 }
 
-async function publicTestPush(body: Record<string, unknown>) {
-  const endpoint = String(body.endpoint ?? "").trim();
-  if (!validEndpoint(endpoint)) return reply({ error: "Endpoint push perangkat tidak valid." }, 400);
-  const { data: device, error } = await db
-    .from("tara_push_subscriptions")
-    .select("id, endpoint, p256dh, auth, is_active")
-    .eq("endpoint", endpoint)
-    .maybeSingle();
-  if (error) return reply({ error: error.message }, 500);
-  if (!device || !device.is_active) {
-    return reply({ error: "Perangkat ini belum terdaftar aktif di layanan push TARA." }, 404);
-  }
-  const secrets = await getSecrets();
-  webpush.setVapidDetails("https://opdim.my.id", secrets.vapid_public_key, secrets.vapid_private_key);
-  const payload = JSON.stringify({
-    title: "Uji Notifikasi TARA Berhasil!",
-    body: "Perangkat Anda terhubung penuh dan siap menerima notifikasi background OPDIM VISTARA.",
-    icon: "/tara-notif-icon.png",
-    badge: "/pwa-192x192.png",
-    tag: `tara-self-test-${Date.now()}`,
-    url: "/beranda",
-    renotify: true,
-  });
-  try {
-    await webpush.sendNotification(
-      { endpoint: device.endpoint, keys: { p256dh: device.p256dh, auth: device.auth } },
-      payload,
-      { TTL: 3600, urgency: "high", topic: "tara-self-test" }
-    );
-    return reply({ ok: true, delivered: 1 });
-  } catch (err) {
-    const code = Number((err as { statusCode?: number })?.statusCode ?? 0);
-    if (code === 404 || code === 410) {
-      await db.from("tara_push_subscriptions").update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", device.id);
-    }
-    return reply({ error: "Gagal mengirim Web Push uji coba ke browser perangkat ini." }, 502);
-  }
-}
-
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return reply({ error: "Method not allowed." }, 405);
@@ -446,7 +398,6 @@ Deno.serve(async (req: Request) => {
     if (action === "subscribe") return await subscribe(body, req);
     if (action === "unlink-admin") return await unlinkAdmin(body);
     if (action === "unsubscribe") return await unsubscribe(body);
-    if (action === "public-test-push") return await publicTestPush(body);
     if (action.startsWith("admin-")) return await adminAction(action, body, req);
     if (action === "dispatch" || action === "daily") {
       const secrets = await getSecrets();

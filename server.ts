@@ -582,68 +582,6 @@ interface SqlitePushSubRow {
   admin_role: string | null;
 }
 
-async function broadcastWebPushToAll(input: {
-  title: string;
-  body: string;
-  tag: string;
-  url: string;
-  urgency?: 'high' | 'normal';
-}): Promise<number> {
-  try {
-    const subs = db
-      .prepare('SELECT endpoint, p256dh, auth, admin_account_id, admin_role FROM push_subscriptions WHERE is_active = 1')
-      .all() as unknown as SqlitePushSubRow[];
-
-    if (!subs.length) return 0;
-
-    const vapid = getLocalVapidKeys();
-    webpush.setVapidDetails('https://opdim.my.id', vapid.publicKey, vapid.privateKey);
-
-    const safeUrl =
-      input.url.startsWith('/') && !input.url.startsWith('//') ? input.url : '/beranda';
-
-    const payload = JSON.stringify({
-      title: input.title.slice(0, 120),
-      body: input.body.slice(0, 220),
-      icon: '/tara-notif-icon.png',
-      badge: '/pwa-192x192.png',
-      tag: input.tag,
-      url: safeUrl,
-      renotify: true,
-    });
-
-    let delivered = 0;
-    await Promise.allSettled(
-      subs.map(async (sub) => {
-        try {
-          await webpush.sendNotification(
-            { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
-            payload,
-            {
-              TTL: 86400,
-              urgency: input.urgency ?? 'normal',
-              topic: input.tag.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) || 'tara',
-            }
-          );
-          delivered++;
-        } catch (err) {
-          const code = Number((err as { statusCode?: number })?.statusCode ?? 0);
-          if (code === 404 || code === 410) {
-            db.prepare('UPDATE push_subscriptions SET is_active = 0, updated_at = ? WHERE endpoint = ?').run(
-              Date.now(),
-              sub.endpoint
-            );
-          }
-        }
-      })
-    );
-    return delivered;
-  } catch (error) {
-    console.error('broadcastWebPushToAll error:', error);
-    return 0;
-  }
-}
-
 async function dispatchAspirasiPushToKomisi4(record: ReturnType<typeof mapAspirasiRow>): Promise<void> {
   try {
     const subs = db
@@ -669,7 +607,6 @@ async function dispatchAspirasiPushToKomisi4(record: ReturnType<typeof mapAspira
       badge: '/pwa-192x192.png',
       tag: `tara-aspirasi-${record.id}`,
       url: '/admin?module=aspirasi',
-      renotify: true,
     });
 
     await Promise.allSettled(
@@ -1555,18 +1492,7 @@ async function startServer() {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(id, slug, title, excerpt, category, date, author, thumbnail, content, Date.now());
 
-      const created = db.prepare('SELECT id, slug, title, excerpt, category, date, author, thumbnail, content FROM berita WHERE id = ?').get(id) as {
-        id: string;
-        slug: string;
-        title: string;
-        excerpt: string;
-      };
-      void broadcastWebPushToAll({
-        title: `Berita Baru: ${created.title}`,
-        body: created.excerpt || 'Kabar terbaru dari OPDIM VISTARA telah terbit. Yuk baca sekarang!',
-        tag: `tara-berita-${created.id}`,
-        url: `/beranda/berita/${created.slug}`,
-      });
+      const created = db.prepare('SELECT id, slug, title, excerpt, category, date, author, thumbnail, content FROM berita WHERE id = ?').get(id);
       return res.status(201).json({ record: created });
     } catch (error) {
       console.error('POST /api/berita failed:', error);
@@ -1765,19 +1691,7 @@ async function startServer() {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(id, slug, title, description, date, time, location, category, status, thumbnail, Date.now());
 
-      const created = db.prepare('SELECT id, slug, title, description, date, time, location, category, status, thumbnail FROM events WHERE id = ?').get(id) as {
-        id: string;
-        title: string;
-        date: string;
-        time: string;
-        location: string;
-      };
-      void broadcastWebPushToAll({
-        title: `Agenda Baru: ${created.title}`,
-        body: `${created.date}${created.time ? ` · ${created.time}` : ''}${created.location ? ` · ${created.location}` : ''}`,
-        tag: `tara-event-${created.id}`,
-        url: '/beranda/event',
-      });
+      const created = db.prepare('SELECT id, slug, title, description, date, time, location, category, status, thumbnail FROM events WHERE id = ?').get(id);
       return res.status(201).json({ record: created });
     } catch (error) {
       console.error('POST /api/events failed:', error);
@@ -2276,16 +2190,6 @@ async function startServer() {
       const created = db
         .prepare('SELECT * FROM custom_notifications WHERE id = ?')
         .get(id) as unknown as SqliteCustomNotificationRow;
-      const todayIso = new Date().toISOString().slice(0, 10);
-      if (created.is_active && (!created.expires_at || created.expires_at >= todayIso)) {
-        void broadcastWebPushToAll({
-          title: created.title,
-          body: created.message,
-          tag: `tara-custom-${created.id}`,
-          url: created.target_path || '/beranda',
-          urgency: 'high',
-        });
-      }
       return res.status(201).json({ record: mapNotificationRow(created) });
     } catch (error) {
       console.error('POST /api/notifications failed:', error);
@@ -2335,21 +2239,6 @@ async function startServer() {
       const updated = db
         .prepare('SELECT * FROM custom_notifications WHERE id = ?')
         .get(id) as unknown as SqliteCustomNotificationRow;
-      const todayIso = new Date().toISOString().slice(0, 10);
-      const changedContent =
-        updated.title !== existing.title ||
-        updated.message !== existing.message ||
-        updated.target_path !== existing.target_path ||
-        (!existing.is_active && Boolean(updated.is_active));
-      if (changedContent && updated.is_active && (!updated.expires_at || updated.expires_at >= todayIso)) {
-        void broadcastWebPushToAll({
-          title: updated.title,
-          body: updated.message,
-          tag: `tara-custom-${updated.id}`,
-          url: updated.target_path || '/beranda',
-          urgency: 'high',
-        });
-      }
       return res.json({ record: mapNotificationRow(updated) });
     } catch (error) {
       console.error('PUT /api/notifications/:id failed:', error);
@@ -2482,14 +2371,10 @@ async function startServer() {
           WHERE p.is_active = 1 AND a.is_active = 1 AND a.role = 'komisi4'
         `)
         .get() as { count: number };
-      const totalRow = db
-        .prepare('SELECT COUNT(*) AS count FROM push_subscriptions WHERE is_active = 1')
-        .get() as { count: number };
       return res.json({
         deviceLinked,
         deviceRole,
         komisi4DeviceCount: Number(countRow?.count || 0),
-        totalDeviceCount: Number(totalRow?.count || 0),
       });
     } catch (error) {
       console.error('GET /api/push/status failed:', error);
@@ -2554,55 +2439,6 @@ async function startServer() {
     } catch (error) {
       console.error('POST /api/push/test-admin failed:', error);
       return res.status(500).json({ error: 'Gagal mengirim notifikasi uji coba.' });
-    }
-  });
-
-  app.post('/api/push/test-self', async (req, res) => {
-    try {
-      const endpoint = String(req.body?.endpoint || '').trim();
-      if (!isValidPushEndpoint(endpoint)) {
-        return res.status(400).json({ error: 'Endpoint Web Push perangkat tidak valid.' });
-      }
-      const sub = db
-        .prepare('SELECT endpoint, p256dh, auth, admin_account_id, admin_role FROM push_subscriptions WHERE endpoint = ? AND is_active = 1 LIMIT 1')
-        .get(endpoint) as SqlitePushSubRow | undefined;
-
-      if (!sub) {
-        return res.status(404).json({ error: 'Perangkat ini belum terdaftar aktif untuk notifikasi push TARA.' });
-      }
-
-      const vapid = getLocalVapidKeys();
-      webpush.setVapidDetails('https://opdim.my.id', vapid.publicKey, vapid.privateKey);
-      const payload = JSON.stringify({
-        title: 'Uji Notifikasi TARA Berhasil!',
-        body: 'Perangkat Anda terhubung penuh dan siap menerima notifikasi background OPDIM VISTARA.',
-        icon: '/tara-notif-icon.png',
-        badge: '/pwa-192x192.png',
-        tag: `tara-self-test-${Date.now()}`,
-        url: '/beranda',
-        renotify: true,
-      });
-
-      try {
-        await webpush.sendNotification(
-          { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
-          payload,
-          { TTL: 3600, urgency: 'high', topic: 'tara-self-test' }
-        );
-        return res.json({ ok: true, delivered: 1 });
-      } catch (err) {
-        const code = Number((err as { statusCode?: number })?.statusCode ?? 0);
-        if (code === 404 || code === 410) {
-          db.prepare('UPDATE push_subscriptions SET is_active = 0, updated_at = ? WHERE endpoint = ?').run(
-            Date.now(),
-            sub.endpoint
-          );
-        }
-        return res.status(502).json({ error: 'Server push browser menolak atau belum dapat dihubungi.' });
-      }
-    } catch (error) {
-      console.error('POST /api/push/test-self failed:', error);
-      return res.status(500).json({ error: 'Gagal mengirim uji push TARA.' });
     }
   });
 

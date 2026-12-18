@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   Bell,
   CheckCircle2,
   PauseCircle,
@@ -20,16 +19,10 @@ import {
   updateCustomNotification,
 } from '../../../services/dataClient';
 import {
-  diagnoseTaraEnvironment,
-  ensureTaraPushSubscription,
-  fetchAdminPushStatus,
   getNotificationPermissionState,
   requestTaraNotificationPermission,
-  sendSelfTestPushNotification,
   showTaraNotification,
   TARA_NOTIF_ICON,
-  type AdminPushStatus,
-  type TaraEnvironmentDiagnosis,
 } from '../../../services/taraNotifications';
 import { EmptyState, LoadingState } from '../../../components/ui';
 
@@ -84,18 +77,10 @@ export default function NotificationsPanel() {
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [diag, setDiag] = useState<TaraEnvironmentDiagnosis | null>(null);
-  const [pushStatus, setPushStatus] = useState<AdminPushStatus | null>(null);
 
   const loadData = async () => {
     const records = await fetchCustomNotifications(true);
     setItems(records);
-  };
-
-  const refreshPushDiagnostics = async () => {
-    const [d, s] = await Promise.all([diagnoseTaraEnvironment(), fetchAdminPushStatus()]);
-    setDiag(d);
-    setPushStatus(s);
   };
 
   useEffect(() => {
@@ -107,12 +92,6 @@ export default function NotificationsPanel() {
       .finally(() => {
         if (active) setIsLoading(false);
       });
-    void Promise.all([diagnoseTaraEnvironment(), fetchAdminPushStatus()]).then(([d, s]) => {
-      if (active) {
-        setDiag(d);
-        setPushStatus(s);
-      }
-    });
 
     const unsub = subscribeToTableChanges('custom_notifications', () => {
       if (active) void loadData();
@@ -205,45 +184,23 @@ export default function NotificationsPanel() {
       perm = await requestTaraNotificationPermission();
     }
     if (perm === 'unsupported') {
-      await refreshPushDiagnostics();
-      setError('Browser atau frame pratinjau ini belum mendukung Notification API. Buka URL aplikasi langsung di tab browser atau PWA terpasang.');
+      setError('Browser ini belum mendukung Notification API.');
       return;
     }
     if (perm !== 'granted') {
-      await refreshPushDiagnostics();
       setError('Izin notifikasi browser ditolak. Aktifkan izin notifikasi untuk situs ini di pengaturan browser.');
       return;
     }
-
-    await ensureTaraPushSubscription().catch(() => false);
-    const hasCustomText = Boolean(title.trim() || message.trim());
-
-    if (!hasCustomText) {
-      try {
-        await sendSelfTestPushNotification();
-        await refreshPushDiagnostics();
-        setFeedback('Web Push TARA berhasil dikirim dari server melalui Service Worker ke perangkat Anda.');
-        return;
-      } catch {
-        // fallback to local Service Worker notification
-      }
-    }
-
     const ok = await showTaraNotification({
       title: title.trim() || 'Pratinjau Notifikasi TARA',
       body: message.trim() || 'Ini adalah contoh tampilan notifikasi resmi OPDIM VISTARA dengan ikon maskot TARA.',
       tag: `tara-preview-${Date.now()}`,
       targetPath: targetPath || '/beranda',
     });
-    await refreshPushDiagnostics();
     if (ok) {
-      setFeedback(
-        hasCustomText
-          ? 'Pratinjau notifikasi TARA berhasil ditampilkan ke perangkat Anda.'
-          : 'Notifikasi lokal TARA berhasil tampil (layanan Web Push server belum terjangkau di pratinjau ini).'
-      );
+      setFeedback('Notifikasi uji coba TARA berhasil dikirim ke perangkat Anda.');
     } else {
-      setError('Gagal menampilkan notifikasi uji coba. Pastikan situs dibuka langsung di tab HTTPS / PWA (bukan iframe).');
+      setError('Gagal menampilkan notifikasi uji coba.');
     }
   };
 
@@ -308,44 +265,27 @@ export default function NotificationsPanel() {
         />
         <div style={{ flex: 1, minWidth: '220px' }}>
           <div style={{ fontFamily: 'var(--font-header)', fontWeight: 700, fontSize: '0.84rem', color: 'var(--deep-violet)' }}>
-            Notifikasi Otomatis & Web Push TARA
+            Notifikasi Otomatis TARA Aktif
           </div>
-          <div style={{ fontSize: '0.76rem', color: 'var(--mid-grey)', lineHeight: 1.45 }}>
-            Penyemangat harian · Pengingat libur · Info otomatis Event & Berita baru ·{' '}
-            <strong>{pushStatus?.totalDeviceCount ?? 0} perangkat</strong> terdaftar Web Push
-            {diag?.hasPushSubscription ? ' (perangkat ini terhubung).' : ' (perangkat ini belum terhubung).'}
+          <div style={{ fontSize: '0.76rem', color: 'var(--mid-grey)', lineHeight: 1.4 }}>
+            Penyemangat harian acak di hari masuk sekolah · Pengingat istirahat saat akhir pekan & hari libur · Info otomatis Event/Berita baru.
           </div>
         </div>
         <button
           type="button"
-          onClick={() => void handleTestOnDevice('', '', '/beranda')}
+          onClick={() =>
+            void handleTestOnDevice(
+              'Sapaan Resmi dari TARA!',
+              'Semangat beraktivitas hari ini! Cek info terbaru di aplikasi OPDIM VISTARA.',
+              '/beranda'
+            )
+          }
           className="btn btn-outline btn-sm"
           style={{ minHeight: '40px' }}
         >
-          <Bell size={14} /> Uji Ikon & Push TARA
+          <Bell size={14} /> Uji Ikon TARA
         </button>
       </div>
-
-      {diag?.blockerReason && (
-        <div
-          role="alert"
-          style={{
-            padding: '0.7rem 0.95rem',
-            borderRadius: '10px',
-            background: '#FFF8E1',
-            border: '1px solid #FFE082',
-            color: '#6D4C00',
-            fontSize: '0.8rem',
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: '0.5rem',
-            lineHeight: 1.45,
-          }}
-        >
-          <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
-          <span>{diag.blockerReason}</span>
-        </div>
-      )}
 
       {error && (
         <div

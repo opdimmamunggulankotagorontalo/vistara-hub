@@ -4,7 +4,6 @@ import { Menu, X, ChevronDown, ExternalLink } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { navItems } from '../../data';
 import GlobalSearch from './GlobalSearch';
-import TaraNotificationControl from '../pwa/TaraNotificationControl';
 
 const primaryNav = navItems.slice(0, 5);
 const secondaryNav = navItems.slice(5);
@@ -286,8 +285,6 @@ export default function Navbar({
               Sampaikan Aspirasi
             </Link>
 
-            <TaraNotificationControl variant="header" />
-
             {/* Mobile search trigger */}
             <div className="mobile-search-slot">
               <GlobalSearch mode="mobile-button" />
@@ -448,9 +445,8 @@ export default function Navbar({
           ))}
         </div>
 
-        {/* CTA & Notification Control */}
+        {/* CTA */}
         <div style={{ padding: '1rem 1.25rem', borderTop: '1px solid rgba(185,154,225,0.12)' }}>
-          <TaraNotificationControl variant="drawer" onAfterOpen={() => setMobileOpen(false)} />
           <Link
             to="/beranda/aspirasi"
             onClick={() => setMobileOpen(false)}

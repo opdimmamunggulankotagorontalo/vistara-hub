@@ -1,27 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
 import {
   ensureTaraPushSubscription,
-  evaluateDailyAndHolidayNotification,
   getNotificationPermissionState,
-  syncCustomTaraNotifications,
   syncNewAspirasiNotifications,
-  syncNewContentNotifications,
-  TARA_NOTIF_STATE_EVENT,
 } from '../../services/taraNotifications';
 import {
   fetchAspirasi,
-  fetchBerita,
-  fetchCustomNotifications,
-  fetchEvents,
   getStoredAdminSession,
   subscribeToTableChanges,
 } from '../../services/dataClient';
 
 export default function TaraNotificationManager() {
   const [adminSession, setAdminSession] = useState(() => getStoredAdminSession());
-  const publicSyncInFlight = useRef(false);
-  const aspirasiSyncInFlight = useRef(false);
 
   useEffect(() => {
     const syncSession = () => {
@@ -82,83 +73,14 @@ export default function TaraNotificationManager() {
 
     window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleFocus);
-    window.addEventListener(TARA_NOTIF_STATE_EVENT, handleFocus);
 
     return () => {
       active = false;
       window.clearTimeout(initialTimer);
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleFocus);
-      window.removeEventListener(TARA_NOTIF_STATE_EVENT, handleFocus);
     };
   }, [adminSession?.accountId, adminSession?.role, adminSession?.token]);
-
-  // Foreground notification triggers: daily motivation/holiday, custom TARA notices, new events & berita
-  useEffect(() => {
-    let active = true;
-
-    const runPublicNotificationSync = async () => {
-      if (!active || publicSyncInFlight.current) return;
-      publicSyncInFlight.current = true;
-      try {
-        const [customItems, events, berita] = await Promise.all([
-          fetchCustomNotifications(false),
-          fetchEvents(),
-          fetchBerita(),
-        ]);
-
-        if (!active) return;
-
-        // Always record baseline IDs for events & berita; shows toast only when granted & new items appear
-        await syncNewContentNotifications({ events, berita });
-
-        if (!active || getNotificationPermissionState() !== 'granted') return;
-
-        await syncCustomTaraNotifications(customItems);
-        if (!active) return;
-
-        await evaluateDailyAndHolidayNotification();
-      } catch {
-        // ignore transient network errors
-      } finally {
-        publicSyncInFlight.current = false;
-      }
-    };
-
-    const initialTimer = window.setTimeout(() => {
-      void runPublicNotificationSync();
-    }, 1500);
-
-    const unsub = subscribeToTableChanges(['custom_notifications', 'events', 'berita'], () => {
-      void runPublicNotificationSync();
-    });
-
-    const handleVisibleOrStateChange = () => {
-      if (document.visibilityState === 'visible') {
-        void runPublicNotificationSync();
-      }
-    };
-
-    window.addEventListener('focus', handleVisibleOrStateChange);
-    document.addEventListener('visibilitychange', handleVisibleOrStateChange);
-    window.addEventListener(TARA_NOTIF_STATE_EVENT, handleVisibleOrStateChange);
-
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void runPublicNotificationSync();
-      }
-    }, 60 * 1000);
-
-    return () => {
-      active = false;
-      window.clearTimeout(initialTimer);
-      unsub();
-      window.removeEventListener('focus', handleVisibleOrStateChange);
-      document.removeEventListener('visibilitychange', handleVisibleOrStateChange);
-      window.removeEventListener(TARA_NOTIF_STATE_EVENT, handleVisibleOrStateChange);
-      window.clearInterval(interval);
-    };
-  }, []);
 
   // Foreground notification safety net for active Komisi 4 admins
   useEffect(() => {
@@ -169,8 +91,7 @@ export default function TaraNotificationManager() {
     let active = true;
 
     const checkIncomingAspirasi = async () => {
-      if (!active || aspirasiSyncInFlight.current) return;
-      aspirasiSyncInFlight.current = true;
+      if (!active) return;
       try {
         const items = await fetchAspirasi();
         if (active) {
@@ -178,8 +99,6 @@ export default function TaraNotificationManager() {
         }
       } catch {
         // ignore transient network errors
-      } finally {
-        aspirasiSyncInFlight.current = false;
       }
     };
 
