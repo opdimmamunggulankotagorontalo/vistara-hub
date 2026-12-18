@@ -62,13 +62,24 @@ async function getSecrets() {
   }
   return s;
 }
-async function checkAdmin(req: Request) {
-  const token = req.headers.get("x-admin-token")?.trim();
+async function resolveAdmin(req: Request, bodyToken?: unknown) {
+  const token = (req.headers.get("x-admin-token") ?? String(bodyToken ?? "")).trim();
   if (!token) return null;
   const { data, error } = await db.rpc("admin_validate_session", { p_token: token });
   if (error || !Array.isArray(data) || !data.length) return null;
-  const user = data[0];
-  return ["root", "inti"].includes(String(user.role)) && !user.must_change_password ? user : null;
+  return data[0] as {
+    account_id: string;
+    username: string;
+    full_name: string;
+    jabatan: string;
+    role: string;
+    must_change_password: boolean;
+  };
+}
+async function checkAdmin(req: Request, allowedRoles: string[] = ["root", "inti"]) {
+  const user = await resolveAdmin(req);
+  if (!user) return null;
+  return allowedRoles.includes(String(user.role)) && !user.must_change_password ? user : null;
 }
 function normalized(input: Record<string, unknown>) {
   const cats = ["pengumuman","semangat","libur","event","berita"];
@@ -83,7 +94,99 @@ function normalized(input: Record<string, unknown>) {
   };
 }
 async function adminAction(action: string, body: Record<string, unknown>, req: Request) {
-  const user = await checkAdmin(req);
+  if (action === "admin-push-status") {
+    const user = await checkAdmin(req, ["root", "inti", "komisi4", "komisi5"]);
+    if (!user) return reply({ error: "Sesi admin tidak valid." }, 403);
+    const endpoint = String(body.endpoint ?? "").trim();
+    let deviceLinked = false;
+    let deviceRole: string | null = null;
+    if (endpoint && validEndpoint(endpoint)) {
+      const { data: subRow } = await db
+        .from("tara_push_subscriptions")
+        .select("admin_account_id, admin_role, is_active")
+        .eq("endpoint", endpoint)
+        .maybeSingle();
+      if (subRow?.is_active && subRow.admin_account_id === user.account_id) {
+        deviceLinked = true;
+        deviceRole = subRow.admin_role ?? null;
+      }
+    }
+    const { data: komisi4Subs } = await db
+      .from("tara_push_subscriptions")
+      .select("id, admin_account_id")
+      .eq("is_active", true)
+      .eq("admin_role", "komisi4");
+    const { data: activeKomisi4Accounts } = await db
+      .from("admin_accounts")
+      .select("id")
+      .eq("is_active", true)
+      .eq("role", "komisi4");
+    const activeIds = new Set((activeKomisi4Accounts ?? []).map((a) => a.id));
+    const komisi4DeviceCount = (komisi4Subs ?? []).filter(
+      (s) => s.admin_account_id && activeIds.has(s.admin_account_id)
+    ).length;
+    const { count: totalDeviceCount } = await db
+      .from("tara_push_subscriptions")
+      .select("id", { count: "exact", head: true })
+      .eq("is_active", true);
+
+    return reply({
+      deviceLinked,
+      deviceRole,
+      komisi4DeviceCount,
+      totalDeviceCount: Number(totalDeviceCount ?? 0),
+    });
+  }
+
+  if (action === "admin-test-aspirasi-push") {
+    const user = await checkAdmin(req, ["root", "inti", "komisi4", "komisi5"]);
+    if (!user) return reply({ error: "Sesi admin tidak valid." }, 403);
+    const endpoint = String(body.endpoint ?? "").trim();
+    let query = db
+      .from("tara_push_subscriptions")
+      .select("id, endpoint, p256dh, auth")
+      .eq("is_active", true);
+    if (endpoint && validEndpoint(endpoint)) {
+      query = query.eq("endpoint", endpoint);
+    } else {
+      query = query.eq("admin_account_id", user.account_id);
+    }
+    const { data: targets, error: qErr } = await query;
+    if (qErr) return reply({ error: qErr.message }, 500);
+    if (!targets?.length) {
+      return reply({ error: "Perangkat ini belum terdaftar untuk notifikasi push PWA." }, 404);
+    }
+    const secrets = await getSecrets();
+    webpush.setVapidDetails("https://opdim.my.id", secrets.vapid_public_key, secrets.vapid_private_key);
+    const payload = JSON.stringify({
+      title: "Uji Notifikasi Aspirasi Komisi 4",
+      body: "Perangkat PWA Anda siap menerima notifikasi otomatis setiap kali ada aspirasi siswa baru.",
+      icon: "/tara-notif-icon.png",
+      badge: "/pwa-192x192.png",
+      tag: `tara-aspirasi-test-${Date.now()}`,
+      url: "/admin?module=aspirasi",
+    });
+    let delivered = 0;
+    for (const dev of targets) {
+      try {
+        await webpush.sendNotification(
+          { endpoint: dev.endpoint, keys: { p256dh: dev.p256dh, auth: dev.auth } },
+          payload,
+          { TTL: 3600, urgency: "high", topic: "tara-aspirasi-test" }
+        );
+        delivered++;
+      } catch (err) {
+        const code = Number((err as { statusCode?: number })?.statusCode ?? 0);
+        if (code === 404 || code === 410) {
+          await db.from("tara_push_subscriptions").update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", dev.id);
+        }
+      }
+    }
+    if (!delivered) return reply({ error: "Gagal mengirim push uji coba ke browser perangkat ini." }, 502);
+    return reply({ ok: true, delivered });
+  }
+
+  const user = await checkAdmin(req, ["root", "inti"]);
   if (!user) return reply({ error: "Sesi admin tidak valid atau tidak memiliki akses." }, 403);
   if (action === "admin-list") {
     const { data, error } = await db.from("custom_notifications").select("*").order("created_at", { ascending: false });
@@ -132,12 +235,44 @@ async function subscribe(body: Record<string, unknown>, req: Request) {
   const p256dh = String(sub?.keys?.p256dh ?? "");
   const auth = String(sub?.keys?.auth ?? "");
   if (!validEndpoint(endpoint) || !p256dh || !auth) return reply({ error: "Data langganan push tidak valid." }, 400);
+
+  const adminUser = await resolveAdmin(req, body.adminToken);
   const now = new Date().toISOString();
-  const { error } = await db.from("tara_push_subscriptions").upsert({
-    endpoint, p256dh, auth, user_agent: req.headers.get("user-agent")?.slice(0, 500) ?? null,
-    is_active: true, updated_at: now, last_seen_at: now,
-  }, { onConflict: "endpoint" });
+  const payload: Record<string, unknown> = {
+    endpoint,
+    p256dh,
+    auth,
+    user_agent: req.headers.get("user-agent")?.slice(0, 500) ?? null,
+    is_active: true,
+    updated_at: now,
+    last_seen_at: now,
+  };
+
+  if (adminUser) {
+    payload.admin_account_id = adminUser.account_id;
+    payload.admin_role = adminUser.role;
+  }
+
+  const { data, error } = await db
+    .from("tara_push_subscriptions")
+    .upsert(payload, { onConflict: "endpoint" })
+    .select("admin_account_id, admin_role")
+    .single();
   if (error) return reply({ error: "Gagal menyimpan langganan notifikasi." }, 500);
+  return reply({
+    ok: true,
+    linkedRole: data?.admin_role ?? null,
+    linkedAccountId: data?.admin_account_id ?? null,
+  });
+}
+async function unlinkAdmin(body: Record<string, unknown>) {
+  const endpoint = String(body.endpoint ?? "");
+  if (!validEndpoint(endpoint)) return reply({ error: "Endpoint tidak valid." }, 400);
+  const { error } = await db
+    .from("tara_push_subscriptions")
+    .update({ admin_account_id: null, admin_role: null, updated_at: new Date().toISOString() })
+    .eq("endpoint", endpoint);
+  if (error) return reply({ error: "Gagal memutus tautan admin dari perangkat." }, 500);
   return reply({ ok: true });
 }
 async function unsubscribe(body: Record<string, unknown>) {
@@ -173,21 +308,44 @@ async function dispatch() {
   if (claimError) throw claimError;
   const claimed = jobs ?? [];
   if (!claimed.length) return { claimed: 0, sent: 0, failed: 0 };
+
   const { data: subs, error: subError } = await db.from("tara_push_subscriptions")
-    .select("id, endpoint, p256dh, auth").eq("is_active", true);
+    .select("id, endpoint, p256dh, auth, admin_account_id, admin_role").eq("is_active", true);
   if (subError) throw subError;
   const devices = subs ?? [];
+
+  const { data: activeAccounts } = await db
+    .from("admin_accounts")
+    .select("id, role, is_active")
+    .eq("is_active", true);
+  const activeRoleByAccount = new Map<string, string>(
+    (activeAccounts ?? []).map((a) => [String(a.id), String(a.role)])
+  );
+
   let sent = 0, failed = 0;
   for (const job of claimed) {
-    if (!devices.length) {
+    const targetRole = job.target_role ? String(job.target_role) : null;
+    const targetDevices = targetRole
+      ? devices.filter(
+          (d) =>
+            d.admin_role === targetRole &&
+            d.admin_account_id &&
+            activeRoleByAccount.get(String(d.admin_account_id)) === targetRole
+        )
+      : devices;
+
+    if (!targetDevices.length) {
       const expired = Date.now() - new Date(job.created_at).getTime() >= 24 * 60 * 60 * 1000;
+      const roleLabel = targetRole === "komisi4" ? "admin Komisi 4" : "pengguna";
       await db.from("tara_push_outbox").update({
         status: expired ? "failed" : "pending",
         available_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
         attempts: Math.max(0, Number(job.attempts) - 1),
         sent_at: null,
         recipient_count: 0,
-        last_error: expired ? "Kedaluwarsa: belum ada perangkat yang berlangganan dalam 24 jam." : "Menunggu perangkat pertama berlangganan.",
+        last_error: expired
+          ? `Kedaluwarsa: belum ada perangkat ${roleLabel} yang berlangganan dalam 24 jam.`
+          : `Menunggu perangkat ${roleLabel} berlangganan.`,
         updated_at: new Date().toISOString(),
       }).eq("id", job.id);
       if (expired) failed++;
@@ -198,12 +356,16 @@ async function dispatch() {
       tag: job.tag, url: safePath(job.target_path),
     });
     let delivered = 0, transient = 0;
-    for (const device of devices) {
+    for (const device of targetDevices) {
       try {
         await webpush.sendNotification(
           { endpoint: device.endpoint, keys: { p256dh: device.p256dh, auth: device.auth } },
           payload,
-          { TTL: 86400, urgency: "normal", topic: String(job.tag).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) || "tara" },
+          {
+            TTL: 86400,
+            urgency: targetRole === "komisi4" ? "high" : "normal",
+            topic: String(job.tag).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) || "tara",
+          },
         );
         delivered++;
       } catch (error) {
@@ -236,6 +398,45 @@ async function dispatch() {
   return { claimed: claimed.length, sent, failed, activeDevices: devices.length };
 }
 
+async function publicTestPush(body: Record<string, unknown>) {
+  const endpoint = String(body.endpoint ?? "").trim();
+  if (!validEndpoint(endpoint)) return reply({ error: "Endpoint push perangkat tidak valid." }, 400);
+  const { data: device, error } = await db
+    .from("tara_push_subscriptions")
+    .select("id, endpoint, p256dh, auth, is_active")
+    .eq("endpoint", endpoint)
+    .maybeSingle();
+  if (error) return reply({ error: error.message }, 500);
+  if (!device || !device.is_active) {
+    return reply({ error: "Perangkat ini belum terdaftar aktif di layanan push TARA." }, 404);
+  }
+  const secrets = await getSecrets();
+  webpush.setVapidDetails("https://opdim.my.id", secrets.vapid_public_key, secrets.vapid_private_key);
+  const payload = JSON.stringify({
+    title: "Uji Notifikasi TARA Berhasil!",
+    body: "Perangkat Anda terhubung penuh dan siap menerima notifikasi background OPDIM VISTARA.",
+    icon: "/tara-notif-icon.png",
+    badge: "/pwa-192x192.png",
+    tag: `tara-self-test-${Date.now()}`,
+    url: "/beranda",
+    renotify: true,
+  });
+  try {
+    await webpush.sendNotification(
+      { endpoint: device.endpoint, keys: { p256dh: device.p256dh, auth: device.auth } },
+      payload,
+      { TTL: 3600, urgency: "high", topic: "tara-self-test" }
+    );
+    return reply({ ok: true, delivered: 1 });
+  } catch (err) {
+    const code = Number((err as { statusCode?: number })?.statusCode ?? 0);
+    if (code === 404 || code === 410) {
+      await db.from("tara_push_subscriptions").update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", device.id);
+    }
+    return reply({ error: "Gagal mengirim Web Push uji coba ke browser perangkat ini." }, 502);
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return reply({ error: "Method not allowed." }, 405);
@@ -243,7 +444,9 @@ Deno.serve(async (req: Request) => {
     const body = await req.json() as Record<string, unknown>;
     const action = String(body.action ?? "");
     if (action === "subscribe") return await subscribe(body, req);
+    if (action === "unlink-admin") return await unlinkAdmin(body);
     if (action === "unsubscribe") return await unsubscribe(body);
+    if (action === "public-test-push") return await publicTestPush(body);
     if (action.startsWith("admin-")) return await adminAction(action, body, req);
     if (action === "dispatch" || action === "daily") {
       const secrets = await getSecrets();

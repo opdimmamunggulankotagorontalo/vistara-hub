@@ -24,6 +24,11 @@ import {
   slugifyText,
 } from '../utils/adminAuth';
 import { blobToDataUrl, convertImageToWebp1080p } from '../utils/imageOptimizer';
+import {
+  ensureTaraPushSubscription,
+  getNotificationPermissionState,
+  unlinkAdminFromPushSubscription,
+} from './taraNotifications';
 
 const ASPIRASI_CACHE_KEY = 'vistara_aspirasi_records_v3';
 const POLLING_CACHE_KEY = 'vistara_polling_topics_v3';
@@ -307,9 +312,19 @@ export function getStoredAdminSession(): AdminSession | null {
   }
 }
 
+function emitAdminSessionChanged(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent('vistara:admin-session-changed'));
+  } catch {
+    // ignore
+  }
+}
+
 export function saveAdminSession(session: AdminSession): void {
   try {
     sessionStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(session));
+    emitAdminSessionChanged();
   } catch {
     // ignore
   }
@@ -319,6 +334,7 @@ export function clearAdminSession(): void {
   try {
     sessionStorage.removeItem(ADMIN_SESSION_KEY);
     sessionStorage.removeItem(ADMIN_AUTH_PROVIDER_KEY);
+    emitAdminSessionChanged();
   } catch {
     // ignore
   }
@@ -519,6 +535,9 @@ export async function loginAdminAccount(username: string, password: string): Pro
     };
     saveAuthProvider('supabase');
     saveAdminSession(session);
+    if (getNotificationPermissionState() === 'granted') {
+      void ensureTaraPushSubscription(session.token).catch(() => false);
+    }
     return session;
   }
 
@@ -539,6 +558,9 @@ export async function loginAdminAccount(username: string, password: string): Pro
   }
   saveAuthProvider('express');
   saveAdminSession(body.session);
+  if (getNotificationPermissionState() === 'granted') {
+    void ensureTaraPushSubscription(body.session.token).catch(() => false);
+  }
   return body.session;
 }
 
@@ -614,6 +636,7 @@ export async function verifyAdminSession(): Promise<AdminSession | null> {
 export async function logoutAdminSession(): Promise<void> {
   const stored = getStoredAdminSession();
   const provider = getStoredAuthProvider();
+  await unlinkAdminFromPushSubscription();
   if (stored?.token) {
     if (provider === 'supabase' && supabase && isSupabaseConfigured) {
       try {

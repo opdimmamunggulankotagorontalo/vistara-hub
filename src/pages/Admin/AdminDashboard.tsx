@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   MessageSquare,
   BarChart3,
@@ -37,6 +37,7 @@ import PrestasiPanel from './panels/PrestasiPanel';
 import AnggotaPanel from './panels/AnggotaPanel';
 import NotificationsPanel from './panels/NotificationsPanel';
 import ForcePasswordChange from './ForcePasswordChange';
+import Komisi4PushBanner from '../../components/admin/Komisi4PushBanner';
 
 interface AdminDashboardProps {
   session: AdminSession;
@@ -77,6 +78,7 @@ export default function AdminDashboard({
 }: AdminDashboardProps) {
   const roleMeta = ADMIN_ROLES_META[session.role];
   const allowedModules = roleMeta.allowedModules;
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [selectedModule, setSelectedModule] = useState<AdminModule>(() =>
     getDefaultModuleForRole(session.role)
@@ -84,8 +86,14 @@ export default function AdminDashboard({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
 
-  const activeModule = canAccessModule(session.role, selectedModule)
-    ? selectedModule
+  const requestedModule = searchParams.get('module') as AdminModule | null;
+  const effectiveSelected =
+    requestedModule && canAccessModule(session.role, requestedModule)
+      ? requestedModule
+      : selectedModule;
+
+  const activeModule = canAccessModule(session.role, effectiveSelected)
+    ? effectiveSelected
     : getDefaultModuleForRole(session.role);
 
   useEffect(() => {
@@ -107,6 +115,9 @@ export default function AdminDashboard({
   const handleSelectModule = (mod: AdminModule) => {
     if (!canAccessModule(session.role, mod)) return;
     setSelectedModule(mod);
+    if (searchParams.has('module')) {
+      setSearchParams({}, { replace: true });
+    }
     setMobileMenuOpen(false);
   };
 
@@ -784,6 +795,7 @@ export default function AdminDashboard({
             </div>
           </div>
 
+          <Komisi4PushBanner session={session} />
           {renderPanel()}
         </main>
       </div>

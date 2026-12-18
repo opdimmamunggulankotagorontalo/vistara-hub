@@ -1,10 +1,33 @@
-import type { BeritaItem, CustomNotificationItem, EventItem } from '../types';
+import type { AspirasiRecord, BeritaItem, CustomNotificationItem, EventItem } from '../types';
 
 export const TARA_NOTIF_ICON = '/tara-notif-icon.png';
 export const TARA_NOTIF_BADGE = '/pwa-192x192.png';
 
 const TARA_VAPID_PUBLIC_KEY =
   'BF51xr9J70q_iPwZvrQk9pbaO_xmR1orkiomC1NwkTneVqZng_wbgb9BntjCaTVQ37jtr563UbqZO6nstQcW-Dc';
+
+const ADMIN_SESSION_STORAGE_KEY = 'vistara_admin_session_v2';
+
+function readStoredAdminSessionLight(): { token: string; role: string } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { token?: string; role?: string; loggedInAt?: number };
+    if (!parsed?.token || !parsed?.role) return null;
+    if (parsed.loggedInAt && Date.now() - parsed.loggedInAt > 1000 * 60 * 60 * 12) return null;
+    return { token: parsed.token, role: parsed.role };
+  } catch {
+    return null;
+  }
+}
+
+function getSupabaseConfig(): { baseUrl: string; apiKey: string } | null {
+  const baseUrl = String(import.meta.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const apiKey = String(import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  if (!baseUrl || !apiKey) return null;
+  return { baseUrl, apiKey };
+}
 
 function base64UrlToUint8Array(value: string): Uint8Array {
   const padding = '='.repeat((4 - (value.length % 4)) % 4);
@@ -13,37 +36,153 @@ function base64UrlToUint8Array(value: string): Uint8Array {
   return Uint8Array.from(raw, (character) => character.charCodeAt(0));
 }
 
+function uint8ArraysEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+async function getActiveVapidPublicKey(): Promise<string> {
+  if (getSupabaseConfig()) {
+    return TARA_VAPID_PUBLIC_KEY;
+  }
+  const res = await fetch('/api/push/vapid-public-key');
+  const data = (await res.json().catch(() => ({}))) as { publicKey?: string; error?: string };
+  if (!res.ok || !data.publicKey) {
+    throw new Error(data.error || 'Kunci Web Push server lokal belum tersedia.');
+  }
+  return data.publicKey;
+}
+
 async function callTaraPushApi(
   action: string,
-  payload: Record<string, unknown> = {}
-): Promise<unknown> {
-  const baseUrl = String(import.meta.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const apiKey = String(import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
-  if (!baseUrl || !apiKey) {
-    throw new Error('Konfigurasi layanan notifikasi VISTARA belum tersedia.');
-  }
-
-  const response = await fetch(`${baseUrl}/functions/v1/tara-push`, {
-    method: 'POST',
-    headers: {
+  payload: Record<string, unknown> = {},
+  adminToken?: string | null
+): Promise<Record<string, unknown>> {
+  const supa = getSupabaseConfig();
+  if (supa) {
+    const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      apikey: apiKey,
-    },
-    body: JSON.stringify({ action, ...payload }),
-  });
-
-  const result = await response.json().catch(() => ({})) as { error?: string };
-  if (!response.ok) {
-    throw new Error(result.error || 'Layanan notifikasi TARA tidak dapat dihubungi.');
+      apikey: supa.apiKey,
+    };
+    if (adminToken) {
+      headers['X-Admin-Token'] = adminToken;
+    }
+    const response = await fetch(`${supa.baseUrl}/functions/v1/tara-push`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action, ...payload }),
+    });
+    const result = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok) {
+      throw new Error(String(result.error || 'Layanan notifikasi TARA tidak dapat dihubungi.'));
+    }
+    return result;
   }
-  return result;
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (adminToken) {
+    headers['X-Admin-Token'] = adminToken;
+  }
+
+  if (action === 'subscribe') {
+    const response = await fetch('/api/push/subscribe', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const result = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok) throw new Error(String(result.error || 'Gagal menyimpan langganan push.'));
+    return result;
+  }
+
+  if (action === 'unlink-admin') {
+    const response = await fetch('/api/push/unlink-admin', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const result = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok) throw new Error(String(result.error || 'Gagal memutus tautan akun admin.'));
+    return result;
+  }
+
+  if (action === 'unsubscribe') {
+    const response = await fetch('/api/push/unsubscribe', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const result = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok) throw new Error(String(result.error || 'Gagal menghapus langganan.'));
+    return result;
+  }
+
+  if (action === 'admin-push-status') {
+    const endpoint = String(payload.endpoint || '');
+    const qs = endpoint ? `?endpoint=${encodeURIComponent(endpoint)}` : '';
+    const response = await fetch(`/api/push/status${qs}`, { headers });
+    const result = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok) throw new Error(String(result.error || 'Gagal memeriksa status push.'));
+    return result;
+  }
+
+  if (action === 'admin-test-aspirasi-push') {
+    const response = await fetch('/api/push/test-admin', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const result = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok) throw new Error(String(result.error || 'Gagal mengirim notifikasi uji coba.'));
+    return result;
+  }
+
+  if (action === 'public-test-push') {
+    const response = await fetch('/api/push/test-self', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const result = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok) throw new Error(String(result.error || 'Gagal mengirim uji push dari server.'));
+    return result;
+  }
+
+  throw new Error('Aksi notifikasi tidak dikenal.');
+}
+
+export const TARA_NOTIF_STATE_EVENT = 'vistara:notif-state-changed';
+
+export function emitTaraNotifStateChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(TARA_NOTIF_STATE_EVENT));
+  }
+}
+
+async function getReadyServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return null;
+  try {
+    const readyReg = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4500)),
+    ]);
+    if (readyReg) return readyReg;
+    const directReg = await navigator.serviceWorker.getRegistration('/');
+    return directReg ?? (await navigator.serviceWorker.getRegistration()) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Registers this browser/PWA installation with the Web Push service.
- * Must be called after the user has granted Notification permission.
+ * When an admin session is active, binds the device to that admin account/role
+ * so Komisi 4 admins receive background push alerts for incoming aspirasi.
  */
-export async function ensureTaraPushSubscription(): Promise<boolean> {
+export async function ensureTaraPushSubscription(explicitAdminToken?: string): Promise<boolean> {
   if (
     typeof window === 'undefined' ||
     !('serviceWorker' in navigator) ||
@@ -54,19 +193,61 @@ export async function ensureTaraPushSubscription(): Promise<boolean> {
     return false;
   }
 
-  const registration = await navigator.serviceWorker.ready;
+  const registration = await getReadyServiceWorkerRegistration();
+  if (!registration || !registration.pushManager) return false;
+
+  const vapidPublicKey = await getActiveVapidPublicKey();
+  const expectedKeyBytes = base64UrlToUint8Array(vapidPublicKey);
   let subscription = await registration.pushManager.getSubscription();
 
-  if (!subscription) {
-    const applicationServerKey = base64UrlToUint8Array(TARA_VAPID_PUBLIC_KEY);
-    subscription = await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: applicationServerKey as BufferSource,
-    });
+  if (subscription?.options?.applicationServerKey) {
+    const existingKeyBytes = new Uint8Array(subscription.options.applicationServerKey);
+    if (!uint8ArraysEqual(existingKeyBytes, expectedKeyBytes)) {
+      await subscription.unsubscribe().catch(() => false);
+      subscription = null;
+    }
   }
 
-  await callTaraPushApi('subscribe', { subscription: subscription.toJSON() });
+  if (!subscription) {
+    try {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: expectedKeyBytes as BufferSource,
+      });
+    } catch (err) {
+      const existing = await registration.pushManager.getSubscription();
+      if (existing) {
+        await existing.unsubscribe().catch(() => false);
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: expectedKeyBytes as BufferSource,
+        });
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  const adminToken = explicitAdminToken || readStoredAdminSessionLight()?.token || null;
+  await callTaraPushApi(
+    'subscribe',
+    { subscription: subscription.toJSON(), ...(adminToken ? { adminToken } : {}) },
+    adminToken
+  );
+  emitTaraNotifStateChanged();
   return true;
+}
+
+export async function unlinkAdminFromPushSubscription(): Promise<void> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const registration = await getReadyServiceWorkerRegistration();
+    const subscription = await registration?.pushManager?.getSubscription();
+    if (!subscription) return;
+    await callTaraPushApi('unlink-admin', { endpoint: subscription.endpoint });
+  } catch {
+    // ignore unlink failures on logout
+  }
 }
 
 export async function unsubscribeTaraPush(): Promise<void> {
@@ -79,6 +260,198 @@ export async function unsubscribeTaraPush(): Promise<void> {
   await subscription.unsubscribe();
 }
 
+export interface AdminPushStatus {
+  supported: boolean;
+  permission: NotificationPermission | 'unsupported';
+  deviceSubscribed: boolean;
+  deviceLinked: boolean;
+  deviceRole: string | null;
+  komisi4DeviceCount: number;
+  totalDeviceCount: number;
+}
+
+export async function fetchAdminPushStatus(explicitAdminToken?: string): Promise<AdminPushStatus> {
+  const permission = getNotificationPermissionState();
+  const supported =
+    typeof window !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    'PushManager' in window &&
+    'Notification' in window;
+
+  if (!supported) {
+    return {
+      supported: false,
+      permission,
+      deviceSubscribed: false,
+      deviceLinked: false,
+      deviceRole: null,
+      komisi4DeviceCount: 0,
+      totalDeviceCount: 0,
+    };
+  }
+
+  const adminToken = explicitAdminToken || readStoredAdminSessionLight()?.token || null;
+  let endpoint = '';
+  let deviceSubscribed = false;
+
+  try {
+    const registration = await getReadyServiceWorkerRegistration();
+    const sub = await registration?.pushManager?.getSubscription();
+    if (sub) {
+      endpoint = sub.endpoint;
+      deviceSubscribed = true;
+    }
+  } catch {
+    // ignore
+  }
+
+  if (!adminToken) {
+    return {
+      supported: true,
+      permission,
+      deviceSubscribed,
+      deviceLinked: false,
+      deviceRole: null,
+      komisi4DeviceCount: 0,
+      totalDeviceCount: 0,
+    };
+  }
+
+  try {
+    const result = await callTaraPushApi('admin-push-status', { endpoint }, adminToken);
+    return {
+      supported: true,
+      permission,
+      deviceSubscribed,
+      deviceLinked: Boolean(result.deviceLinked),
+      deviceRole: (result.deviceRole as string | null) ?? null,
+      komisi4DeviceCount: Number(result.komisi4DeviceCount || 0),
+      totalDeviceCount: Number(result.totalDeviceCount || 0),
+    };
+  } catch {
+    return {
+      supported: true,
+      permission,
+      deviceSubscribed,
+      deviceLinked: false,
+      deviceRole: null,
+      komisi4DeviceCount: 0,
+      totalDeviceCount: 0,
+    };
+  }
+}
+
+export async function sendAdminTestAspirasiPush(explicitAdminToken?: string): Promise<void> {
+  const adminToken = explicitAdminToken || readStoredAdminSessionLight()?.token || null;
+  if (!adminToken) {
+    throw new Error('Sesi admin tidak ditemukan.');
+  }
+  await ensureTaraPushSubscription(adminToken);
+  const registration = await getReadyServiceWorkerRegistration();
+  const sub = await registration?.pushManager?.getSubscription();
+  if (!sub) {
+    throw new Error('Perangkat belum berhasil berlangganan notifikasi push PWA.');
+  }
+  await callTaraPushApi('admin-test-aspirasi-push', { endpoint: sub.endpoint }, adminToken);
+}
+
+export interface TaraEnvironmentDiagnosis {
+  supported: boolean;
+  permission: NotificationPermission | 'unsupported';
+  isStandalone: boolean;
+  isIOS: boolean;
+  isInIframe: boolean;
+  isSecureContext: boolean;
+  hasServiceWorker: boolean;
+  hasPushSubscription: boolean;
+  blockerReason: string | null;
+}
+
+export async function diagnoseTaraEnvironment(): Promise<TaraEnvironmentDiagnosis> {
+  if (typeof window === 'undefined') {
+    return {
+      supported: false,
+      permission: 'unsupported',
+      isStandalone: false,
+      isIOS: false,
+      isInIframe: false,
+      isSecureContext: false,
+      hasServiceWorker: false,
+      hasPushSubscription: false,
+      blockerReason: null,
+    };
+  }
+
+  const ua = window.navigator.userAgent.toLowerCase();
+  const isIOS = /iphone|ipad|ipod/.test(ua);
+  const isStandalone =
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+  let isInIframe = false;
+  try {
+    isInIframe = window.self !== window.top;
+  } catch {
+    isInIframe = true;
+  }
+
+  const permission = getNotificationPermissionState();
+  const hasPushManager = 'PushManager' in window;
+  const supported = 'serviceWorker' in navigator && 'Notification' in window && hasPushManager;
+
+  let hasServiceWorker = false;
+  let hasPushSubscription = false;
+  try {
+    const reg = await getReadyServiceWorkerRegistration();
+    hasServiceWorker = Boolean(reg);
+    if (reg?.pushManager) {
+      const sub = await reg.pushManager.getSubscription();
+      hasPushSubscription = Boolean(sub);
+    }
+  } catch {
+    // ignore
+  }
+
+  let blockerReason: string | null = null;
+  if (!window.isSecureContext) {
+    blockerReason = 'Notifikasi PWA hanya berjalan di koneksi HTTPS atau localhost.';
+  } else if (isInIframe) {
+    blockerReason =
+      'Anda membuka aplikasi di dalam frame pratinjau (iframe). Browser memblokir notifikasi PWA di dalam iframe — buka URL aplikasi langsung di tab browser atau pasang sebagai PWA.';
+  } else if (isIOS && !isStandalone) {
+    blockerReason =
+      'Di iPhone/iPad (Safari), notifikasi TARA hanya aktif setelah situs dipasang ke Layar Utama (Bagikan → Tambah ke Layar Utama).';
+  } else if (!supported) {
+    blockerReason = 'Browser ini belum mendukung Web Push & Notification API.';
+  } else if (permission === 'denied') {
+    blockerReason = 'Izin notifikasi diblokir di pengaturan browser untuk situs ini.';
+  }
+
+  return {
+    supported,
+    permission,
+    isStandalone,
+    isIOS,
+    isInIframe,
+    isSecureContext: window.isSecureContext,
+    hasServiceWorker,
+    hasPushSubscription,
+    blockerReason,
+  };
+}
+
+export async function sendSelfTestPushNotification(): Promise<void> {
+  if (getNotificationPermissionState() !== 'granted') {
+    throw new Error('Izin notifikasi belum diberikan.');
+  }
+  await ensureTaraPushSubscription();
+  const registration = await getReadyServiceWorkerRegistration();
+  const sub = await registration?.pushManager?.getSubscription();
+  if (!sub) {
+    throw new Error('Langganan Web Push perangkat belum siap.');
+  }
+  await callTaraPushApi('public-test-push', { endpoint: sub.endpoint });
+}
+
 const STORAGE_KEYS = {
   lastDailyDate: 'vistara_tara_last_daily_date_v1',
   lastDailyIndex: 'vistara_tara_last_daily_idx_v1',
@@ -86,6 +459,7 @@ const STORAGE_KEYS = {
   shownCustomIds: 'vistara_tara_shown_custom_ids_v1',
   seenEventIds: 'vistara_tara_seen_event_ids_v1',
   seenBeritaIds: 'vistara_tara_seen_berita_ids_v1',
+  seenAspirasiIds: 'vistara_tara_seen_aspirasi_ids_v1',
   notifOptOut: 'vistara_tara_notif_banner_dismissed_v1',
 };
 
@@ -213,14 +587,21 @@ export function getNotificationPermissionState(): NotificationPermission | 'unsu
   return Notification.permission;
 }
 
-export async function requestTaraNotificationPermission(): Promise<NotificationPermission | 'unsupported'> {
+export async function requestTaraNotificationPermission(
+  explicitAdminToken?: string
+): Promise<NotificationPermission | 'unsupported'> {
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported';
   }
   const result = await Notification.requestPermission();
   if (result === 'granted') {
-    await ensureTaraPushSubscription();
+    try {
+      await ensureTaraPushSubscription(explicitAdminToken);
+    } catch (err) {
+      console.warn('Langganan push server gagal disinkronkan:', err);
+    }
   }
+  emitTaraNotifStateChanged();
   return result;
 }
 
@@ -229,38 +610,43 @@ export interface ShowTaraNotificationPayload {
   body: string;
   tag?: string;
   targetPath?: string;
+  renotify?: boolean;
 }
+
+type SwNotificationOptions = NotificationOptions & { renotify?: boolean };
 
 export async function showTaraNotification(payload: ShowTaraNotificationPayload): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) return false;
   if (Notification.permission !== 'granted') return false;
 
   const targetPath = payload.targetPath || '/beranda';
-  const options: NotificationOptions = {
+  const options: SwNotificationOptions = {
     body: payload.body,
     icon: TARA_NOTIF_ICON,
     badge: TARA_NOTIF_BADGE,
     tag: payload.tag || `tara-${Date.now()}`,
+    renotify: payload.renotify ?? true,
     data: { url: targetPath },
   };
 
   try {
-    if ('serviceWorker' in navigator) {
-      const reg = await Promise.race([
-        navigator.serviceWorker.ready,
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1200)),
-      ]);
-      if (reg && typeof reg.showNotification === 'function') {
-        await reg.showNotification(payload.title, options);
-        return true;
-      }
+    const reg = await getReadyServiceWorkerRegistration();
+    if (reg && typeof reg.showNotification === 'function') {
+      await reg.showNotification(payload.title, options);
+      return true;
     }
   } catch {
-    // fall through to window Notification
+    // fall through to window Notification for desktop browsers without active SW
   }
 
   try {
-    const notif = new Notification(payload.title, options);
+    const notif = new Notification(payload.title, {
+      body: options.body,
+      icon: options.icon,
+      badge: options.badge,
+      tag: options.tag,
+      data: options.data,
+    });
     notif.onclick = () => {
       window.focus();
       if (targetPath && window.location.pathname !== targetPath) {
@@ -394,6 +780,34 @@ export async function syncNewContentNotifications(params: {
   }
 }
 
+export async function syncNewAspirasiNotifications(items: AspirasiRecord[]): Promise<void> {
+  const seen = readStringSet(STORAGE_KEYS.seenAspirasiIds);
+
+  // First run: seed baseline IDs silently so existing aspirasi don't spam notifications
+  if (!seen) {
+    writeStringSet(STORAGE_KEYS.seenAspirasiIds, new Set(items.map((a) => a.id)));
+    return;
+  }
+
+  const incoming = items.filter((a) => !seen.has(a.id));
+  if (!incoming.length) return;
+
+  if (getNotificationPermissionState() === 'granted') {
+    const latest = incoming[0];
+    await showTaraNotification({
+      title: `Aspirasi Baru Masuk (${latest.jenis || 'Aspirasi'})`,
+      body: `[${latest.kategori}] ${latest.judul} · ${latest.kodeLacak}`,
+      tag: `tara-aspirasi-${latest.id}`,
+      targetPath: '/admin?module=aspirasi',
+    });
+  }
+
+  for (const item of incoming) {
+    seen.add(item.id);
+  }
+  writeStringSet(STORAGE_KEYS.seenAspirasiIds, seen);
+}
+
 export function isNotifBannerDismissed(): boolean {
   try {
     return localStorage.getItem(STORAGE_KEYS.notifOptOut) === '1';
@@ -405,6 +819,16 @@ export function isNotifBannerDismissed(): boolean {
 export function setNotifBannerDismissed(): void {
   try {
     localStorage.setItem(STORAGE_KEYS.notifOptOut, '1');
+    emitTaraNotifStateChanged();
+  } catch {
+    // ignore
+  }
+}
+
+export function clearNotifBannerDismissed(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEYS.notifOptOut);
+    emitTaraNotifStateChanged();
   } catch {
     // ignore
   }

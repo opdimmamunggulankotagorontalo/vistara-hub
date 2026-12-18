@@ -18,7 +18,7 @@ self.addEventListener('push', (event) => {
     badge: payload.badge || '/pwa-192x192.png',
     tag: payload.tag || 'tara-notification',
     data: { url: targetPath },
-    renotify: false,
+    renotify: payload.renotify !== false,
     requireInteraction: false,
   };
 

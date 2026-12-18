@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
+import * as webpush from 'web-push';
 import { INITIAL_ANGGOTA_OPDIM } from './src/data/anggotaSeed.ts';
 import { programKerjaData } from './src/data/index.ts';
 import {
@@ -230,6 +231,27 @@ db.exec(`
     expires_at TEXT,
     created_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS push_subscriptions (
+    endpoint TEXT PRIMARY KEY,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    user_agent TEXT,
+    admin_account_id TEXT,
+    admin_role TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_push_subs_role_active
+    ON push_subscriptions (admin_role, is_active);
 `);
 
 // Seed initial Anggota OPDIM from revised Struktur OPDIM VISTARA 2026-2027 if empty
@@ -506,6 +528,173 @@ const VALID_PRESTASI_MEDALI = new Set([
   'juara3',
   'peserta',
 ]);
+
+function isValidPushEndpoint(value: string): boolean {
+  try {
+    const u = new URL(value);
+    const h = u.hostname.toLowerCase();
+    return (
+      u.protocol === 'https:' &&
+      (h === 'fcm.googleapis.com' ||
+        h === 'push.services.mozilla.com' ||
+        h.endsWith('.push.services.mozilla.com') ||
+        h === 'web.push.apple.com' ||
+        h.endsWith('.notify.windows.com'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getLocalVapidKeys(): { publicKey: string; privateKey: string } {
+  const envPub = String(process.env.VAPID_PUBLIC_KEY || '').trim();
+  const envPriv = String(process.env.VAPID_PRIVATE_KEY || '').trim();
+  if (envPub && envPriv) {
+    return { publicKey: envPub, privateKey: envPriv };
+  }
+
+  const pubRow = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'vapid_public_key' LIMIT 1")
+    .get() as { value: string } | undefined;
+  const privRow = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'vapid_private_key' LIMIT 1")
+    .get() as { value: string } | undefined;
+
+  if (pubRow?.value && privRow?.value) {
+    return { publicKey: pubRow.value, privateKey: privRow.value };
+  }
+
+  const generated = webpush.generateVAPIDKeys();
+  db.prepare("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('vapid_public_key', ?)").run(
+    generated.publicKey
+  );
+  db.prepare("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('vapid_private_key', ?)").run(
+    generated.privateKey
+  );
+  return generated;
+}
+
+interface SqlitePushSubRow {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  admin_account_id: string | null;
+  admin_role: string | null;
+}
+
+async function broadcastWebPushToAll(input: {
+  title: string;
+  body: string;
+  tag: string;
+  url: string;
+  urgency?: 'high' | 'normal';
+}): Promise<number> {
+  try {
+    const subs = db
+      .prepare('SELECT endpoint, p256dh, auth, admin_account_id, admin_role FROM push_subscriptions WHERE is_active = 1')
+      .all() as unknown as SqlitePushSubRow[];
+
+    if (!subs.length) return 0;
+
+    const vapid = getLocalVapidKeys();
+    webpush.setVapidDetails('https://opdim.my.id', vapid.publicKey, vapid.privateKey);
+
+    const safeUrl =
+      input.url.startsWith('/') && !input.url.startsWith('//') ? input.url : '/beranda';
+
+    const payload = JSON.stringify({
+      title: input.title.slice(0, 120),
+      body: input.body.slice(0, 220),
+      icon: '/tara-notif-icon.png',
+      badge: '/pwa-192x192.png',
+      tag: input.tag,
+      url: safeUrl,
+      renotify: true,
+    });
+
+    let delivered = 0;
+    await Promise.allSettled(
+      subs.map(async (sub) => {
+        try {
+          await webpush.sendNotification(
+            { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+            payload,
+            {
+              TTL: 86400,
+              urgency: input.urgency ?? 'normal',
+              topic: input.tag.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) || 'tara',
+            }
+          );
+          delivered++;
+        } catch (err) {
+          const code = Number((err as { statusCode?: number })?.statusCode ?? 0);
+          if (code === 404 || code === 410) {
+            db.prepare('UPDATE push_subscriptions SET is_active = 0, updated_at = ? WHERE endpoint = ?').run(
+              Date.now(),
+              sub.endpoint
+            );
+          }
+        }
+      })
+    );
+    return delivered;
+  } catch (error) {
+    console.error('broadcastWebPushToAll error:', error);
+    return 0;
+  }
+}
+
+async function dispatchAspirasiPushToKomisi4(record: ReturnType<typeof mapAspirasiRow>): Promise<void> {
+  try {
+    const subs = db
+      .prepare(`
+        SELECT p.endpoint, p.p256dh, p.auth, p.admin_account_id, p.admin_role
+        FROM push_subscriptions p
+        JOIN admin_accounts a ON a.id = p.admin_account_id
+        WHERE p.is_active = 1
+          AND a.is_active = 1
+          AND a.role = 'komisi4'
+      `)
+      .all() as unknown as SqlitePushSubRow[];
+
+    if (!subs.length) return;
+
+    const vapid = getLocalVapidKeys();
+    webpush.setVapidDetails('https://opdim.my.id', vapid.publicKey, vapid.privateKey);
+
+    const payload = JSON.stringify({
+      title: `Aspirasi Baru Masuk (${record.jenis || 'Aspirasi'})`,
+      body: `[${record.kategori || 'Umum'}] ${record.judul} · ${record.kodeLacak}`.slice(0, 220),
+      icon: '/tara-notif-icon.png',
+      badge: '/pwa-192x192.png',
+      tag: `tara-aspirasi-${record.id}`,
+      url: '/admin?module=aspirasi',
+      renotify: true,
+    });
+
+    await Promise.allSettled(
+      subs.map(async (sub) => {
+        try {
+          await webpush.sendNotification(
+            { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+            payload,
+            { TTL: 86400, urgency: 'high', topic: `aspirasi-${record.id}`.slice(0, 32) }
+          );
+        } catch (err) {
+          const code = Number((err as { statusCode?: number })?.statusCode ?? 0);
+          if (code === 404 || code === 410) {
+            db.prepare('UPDATE push_subscriptions SET is_active = 0, updated_at = ? WHERE endpoint = ?').run(
+              Date.now(),
+              sub.endpoint
+            );
+          }
+        }
+      })
+    );
+  } catch (error) {
+    console.error('dispatchAspirasiPushToKomisi4 error:', error);
+  }
+}
 
 async function startServer() {
   const app = express();
@@ -835,6 +1024,19 @@ async function startServer() {
         targetId
       );
 
+      if (!nextIsActive) {
+        db.prepare('UPDATE push_subscriptions SET admin_account_id = NULL, admin_role = NULL, updated_at = ? WHERE admin_account_id = ?').run(
+          now,
+          targetId
+        );
+      } else if (nextRole !== target.role) {
+        db.prepare('UPDATE push_subscriptions SET admin_role = ?, updated_at = ? WHERE admin_account_id = ?').run(
+          nextRole,
+          now,
+          targetId
+        );
+      }
+
       if (!nextIsActive || (targetId !== actor.id && (nextNewPassword || nextUsername !== target.username))) {
         db.prepare('DELETE FROM admin_sessions WHERE account_id = ?').run(targetId);
       }
@@ -871,6 +1073,10 @@ async function startServer() {
           error: 'Akun Super Admin (Root) hanya dapat dihapus oleh Administrator Root.',
         });
       }
+      db.prepare('UPDATE push_subscriptions SET admin_account_id = NULL, admin_role = NULL, updated_at = ? WHERE admin_account_id = ?').run(
+        Date.now(),
+        targetId
+      );
       db.prepare('DELETE FROM admin_sessions WHERE account_id = ?').run(targetId);
       db.prepare('DELETE FROM admin_accounts WHERE id = ?').run(targetId);
       return res.json({ ok: true });
@@ -1018,7 +1224,9 @@ async function startServer() {
       );
 
       const inserted = db.prepare('SELECT * FROM aspirasi WHERE id = ?').get(id) as unknown as SqliteAspirasiRow;
-      return res.status(201).json({ record: mapAspirasiRow(inserted) });
+      const mapped = mapAspirasiRow(inserted);
+      void dispatchAspirasiPushToKomisi4(mapped);
+      return res.status(201).json({ record: mapped });
     } catch (error) {
       console.error('POST /api/aspirasi failed:', error);
       return res.status(500).json({ error: 'Gagal menyimpan aspirasi.' });
@@ -1347,7 +1555,18 @@ async function startServer() {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(id, slug, title, excerpt, category, date, author, thumbnail, content, Date.now());
 
-      const created = db.prepare('SELECT id, slug, title, excerpt, category, date, author, thumbnail, content FROM berita WHERE id = ?').get(id);
+      const created = db.prepare('SELECT id, slug, title, excerpt, category, date, author, thumbnail, content FROM berita WHERE id = ?').get(id) as {
+        id: string;
+        slug: string;
+        title: string;
+        excerpt: string;
+      };
+      void broadcastWebPushToAll({
+        title: `Berita Baru: ${created.title}`,
+        body: created.excerpt || 'Kabar terbaru dari OPDIM VISTARA telah terbit. Yuk baca sekarang!',
+        tag: `tara-berita-${created.id}`,
+        url: `/beranda/berita/${created.slug}`,
+      });
       return res.status(201).json({ record: created });
     } catch (error) {
       console.error('POST /api/berita failed:', error);
@@ -1546,7 +1765,19 @@ async function startServer() {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(id, slug, title, description, date, time, location, category, status, thumbnail, Date.now());
 
-      const created = db.prepare('SELECT id, slug, title, description, date, time, location, category, status, thumbnail FROM events WHERE id = ?').get(id);
+      const created = db.prepare('SELECT id, slug, title, description, date, time, location, category, status, thumbnail FROM events WHERE id = ?').get(id) as {
+        id: string;
+        title: string;
+        date: string;
+        time: string;
+        location: string;
+      };
+      void broadcastWebPushToAll({
+        title: `Agenda Baru: ${created.title}`,
+        body: `${created.date}${created.time ? ` · ${created.time}` : ''}${created.location ? ` · ${created.location}` : ''}`,
+        tag: `tara-event-${created.id}`,
+        url: '/beranda/event',
+      });
       return res.status(201).json({ record: created });
     } catch (error) {
       console.error('POST /api/events failed:', error);
@@ -2045,6 +2276,16 @@ async function startServer() {
       const created = db
         .prepare('SELECT * FROM custom_notifications WHERE id = ?')
         .get(id) as unknown as SqliteCustomNotificationRow;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      if (created.is_active && (!created.expires_at || created.expires_at >= todayIso)) {
+        void broadcastWebPushToAll({
+          title: created.title,
+          body: created.message,
+          tag: `tara-custom-${created.id}`,
+          url: created.target_path || '/beranda',
+          urgency: 'high',
+        });
+      }
       return res.status(201).json({ record: mapNotificationRow(created) });
     } catch (error) {
       console.error('POST /api/notifications failed:', error);
@@ -2094,6 +2335,21 @@ async function startServer() {
       const updated = db
         .prepare('SELECT * FROM custom_notifications WHERE id = ?')
         .get(id) as unknown as SqliteCustomNotificationRow;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const changedContent =
+        updated.title !== existing.title ||
+        updated.message !== existing.message ||
+        updated.target_path !== existing.target_path ||
+        (!existing.is_active && Boolean(updated.is_active));
+      if (changedContent && updated.is_active && (!updated.expires_at || updated.expires_at >= todayIso)) {
+        void broadcastWebPushToAll({
+          title: updated.title,
+          body: updated.message,
+          tag: `tara-custom-${updated.id}`,
+          url: updated.target_path || '/beranda',
+          urgency: 'high',
+        });
+      }
       return res.json({ record: mapNotificationRow(updated) });
     } catch (error) {
       console.error('PUT /api/notifications/:id failed:', error);
@@ -2109,6 +2365,244 @@ async function startServer() {
     } catch (error) {
       console.error('DELETE /api/notifications/:id failed:', error);
       return res.status(500).json({ error: 'Gagal menghapus notifikasi custom.' });
+    }
+  });
+
+  // ── PWA Web Push Subscriptions & Komisi 4 Aspirasi Alerts ───
+  app.get('/api/push/vapid-public-key', (_req, res) => {
+    try {
+      const { publicKey } = getLocalVapidKeys();
+      return res.json({ publicKey });
+    } catch (error) {
+      console.error('GET /api/push/vapid-public-key failed:', error);
+      return res.status(500).json({ error: 'Gagal memuat kunci Web Push.' });
+    }
+  });
+
+  app.post('/api/push/subscribe', (req, res) => {
+    try {
+      const sub = req.body?.subscription as { endpoint?: string; keys?: { p256dh?: string; auth?: string } } | undefined;
+      const endpoint = String(sub?.endpoint || '').trim();
+      const p256dh = String(sub?.keys?.p256dh || '').trim();
+      const auth = String(sub?.keys?.auth || '').trim();
+      if (!isValidPushEndpoint(endpoint) || !p256dh || !auth) {
+        return res.status(400).json({ error: 'Data langganan Web Push tidak valid.' });
+      }
+
+      const rawToken = extractRequestToken(req) || String(req.body?.adminToken || '').trim();
+      const adminAccount = rawToken ? resolveSessionFromToken(rawToken) : null;
+      const now = Date.now();
+      const ua = String(req.header('user-agent') || '').slice(0, 500) || null;
+
+      const existing = db
+        .prepare('SELECT admin_account_id, admin_role FROM push_subscriptions WHERE endpoint = ? LIMIT 1')
+        .get(endpoint) as { admin_account_id: string | null; admin_role: string | null } | undefined;
+
+      const nextAccountId = adminAccount ? adminAccount.id : existing?.admin_account_id ?? null;
+      const nextRole = adminAccount ? adminAccount.role : existing?.admin_role ?? null;
+
+      db.prepare(`
+        INSERT INTO push_subscriptions (
+          endpoint, p256dh, auth, user_agent, admin_account_id, admin_role, is_active, created_at, updated_at, last_seen_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+        ON CONFLICT(endpoint) DO UPDATE SET
+          p256dh = excluded.p256dh,
+          auth = excluded.auth,
+          user_agent = excluded.user_agent,
+          admin_account_id = COALESCE(excluded.admin_account_id, push_subscriptions.admin_account_id),
+          admin_role = COALESCE(excluded.admin_role, push_subscriptions.admin_role),
+          is_active = 1,
+          updated_at = excluded.updated_at,
+          last_seen_at = excluded.last_seen_at
+      `).run(endpoint, p256dh, auth, ua, nextAccountId, nextRole, now, now, now);
+
+      return res.json({
+        ok: true,
+        linkedAccountId: nextAccountId,
+        linkedRole: nextRole,
+      });
+    } catch (error) {
+      console.error('POST /api/push/subscribe failed:', error);
+      return res.status(500).json({ error: 'Gagal menyimpan langganan Web Push.' });
+    }
+  });
+
+  app.post('/api/push/unlink-admin', (req, res) => {
+    try {
+      const endpoint = String(req.body?.endpoint || '').trim();
+      if (!isValidPushEndpoint(endpoint)) {
+        return res.status(400).json({ error: 'Endpoint tidak valid.' });
+      }
+      db.prepare('UPDATE push_subscriptions SET admin_account_id = NULL, admin_role = NULL, updated_at = ? WHERE endpoint = ?').run(
+        Date.now(),
+        endpoint
+      );
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('POST /api/push/unlink-admin failed:', error);
+      return res.status(500).json({ error: 'Gagal memutus tautan akun admin.' });
+    }
+  });
+
+  app.post('/api/push/unsubscribe', (req, res) => {
+    try {
+      const endpoint = String(req.body?.endpoint || '').trim();
+      if (!isValidPushEndpoint(endpoint)) {
+        return res.status(400).json({ error: 'Endpoint tidak valid.' });
+      }
+      db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint);
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('POST /api/push/unsubscribe failed:', error);
+      return res.status(500).json({ error: 'Gagal menghapus langganan Web Push.' });
+    }
+  });
+
+  app.get('/api/push/status', (req, res) => {
+    const actor = requireAdminSession(req, res, ['root', 'inti', 'komisi4', 'komisi5'], true);
+    if (!actor) return;
+    try {
+      const endpoint = String(req.query.endpoint || '').trim();
+      let deviceLinked = false;
+      let deviceRole: string | null = null;
+      if (endpoint && isValidPushEndpoint(endpoint)) {
+        const row = db
+          .prepare('SELECT admin_account_id, admin_role, is_active FROM push_subscriptions WHERE endpoint = ? LIMIT 1')
+          .get(endpoint) as { admin_account_id: string | null; admin_role: string | null; is_active: number } | undefined;
+        if (row && row.is_active && row.admin_account_id === actor.id) {
+          deviceLinked = true;
+          deviceRole = row.admin_role;
+        }
+      }
+      const countRow = db
+        .prepare(`
+          SELECT COUNT(*) AS count
+          FROM push_subscriptions p
+          JOIN admin_accounts a ON a.id = p.admin_account_id
+          WHERE p.is_active = 1 AND a.is_active = 1 AND a.role = 'komisi4'
+        `)
+        .get() as { count: number };
+      const totalRow = db
+        .prepare('SELECT COUNT(*) AS count FROM push_subscriptions WHERE is_active = 1')
+        .get() as { count: number };
+      return res.json({
+        deviceLinked,
+        deviceRole,
+        komisi4DeviceCount: Number(countRow?.count || 0),
+        totalDeviceCount: Number(totalRow?.count || 0),
+      });
+    } catch (error) {
+      console.error('GET /api/push/status failed:', error);
+      return res.status(500).json({ error: 'Gagal memeriksa status notifikasi push.' });
+    }
+  });
+
+  app.post('/api/push/test-admin', async (req, res) => {
+    const actor = requireAdminSession(req, res, ['root', 'inti', 'komisi4', 'komisi5'], true);
+    if (!actor) return;
+    try {
+      const endpoint = String(req.body?.endpoint || '').trim();
+      const targets = (
+        endpoint && isValidPushEndpoint(endpoint)
+          ? db
+              .prepare('SELECT endpoint, p256dh, auth, admin_account_id, admin_role FROM push_subscriptions WHERE endpoint = ? AND is_active = 1')
+              .all(endpoint)
+          : db
+              .prepare('SELECT endpoint, p256dh, auth, admin_account_id, admin_role FROM push_subscriptions WHERE admin_account_id = ? AND is_active = 1')
+              .all(actor.id)
+      ) as unknown as SqlitePushSubRow[];
+
+      if (!targets.length) {
+        return res.status(404).json({ error: 'Perangkat ini belum terdaftar untuk notifikasi push PWA.' });
+      }
+
+      const vapid = getLocalVapidKeys();
+      webpush.setVapidDetails('https://opdim.my.id', vapid.publicKey, vapid.privateKey);
+      const payload = JSON.stringify({
+        title: 'Uji Notifikasi Aspirasi Komisi 4',
+        body: 'Perangkat PWA Anda siap menerima notifikasi otomatis setiap kali ada aspirasi siswa baru.',
+        icon: '/tara-notif-icon.png',
+        badge: '/pwa-192x192.png',
+        tag: `tara-aspirasi-test-${Date.now()}`,
+        url: '/admin?module=aspirasi',
+      });
+
+      let delivered = 0;
+      for (const dev of targets) {
+        try {
+          await webpush.sendNotification(
+            { endpoint: dev.endpoint, keys: { p256dh: dev.p256dh, auth: dev.auth } },
+            payload,
+            { TTL: 3600, urgency: 'high', topic: 'tara-aspirasi-test' }
+          );
+          delivered++;
+        } catch (err) {
+          const code = Number((err as { statusCode?: number })?.statusCode ?? 0);
+          if (code === 404 || code === 410) {
+            db.prepare('UPDATE push_subscriptions SET is_active = 0, updated_at = ? WHERE endpoint = ?').run(
+              Date.now(),
+              dev.endpoint
+            );
+          }
+        }
+      }
+
+      if (!delivered) {
+        return res.status(502).json({ error: 'Gagal mengirim push uji coba ke browser perangkat ini.' });
+      }
+      return res.json({ ok: true, delivered });
+    } catch (error) {
+      console.error('POST /api/push/test-admin failed:', error);
+      return res.status(500).json({ error: 'Gagal mengirim notifikasi uji coba.' });
+    }
+  });
+
+  app.post('/api/push/test-self', async (req, res) => {
+    try {
+      const endpoint = String(req.body?.endpoint || '').trim();
+      if (!isValidPushEndpoint(endpoint)) {
+        return res.status(400).json({ error: 'Endpoint Web Push perangkat tidak valid.' });
+      }
+      const sub = db
+        .prepare('SELECT endpoint, p256dh, auth, admin_account_id, admin_role FROM push_subscriptions WHERE endpoint = ? AND is_active = 1 LIMIT 1')
+        .get(endpoint) as SqlitePushSubRow | undefined;
+
+      if (!sub) {
+        return res.status(404).json({ error: 'Perangkat ini belum terdaftar aktif untuk notifikasi push TARA.' });
+      }
+
+      const vapid = getLocalVapidKeys();
+      webpush.setVapidDetails('https://opdim.my.id', vapid.publicKey, vapid.privateKey);
+      const payload = JSON.stringify({
+        title: 'Uji Notifikasi TARA Berhasil!',
+        body: 'Perangkat Anda terhubung penuh dan siap menerima notifikasi background OPDIM VISTARA.',
+        icon: '/tara-notif-icon.png',
+        badge: '/pwa-192x192.png',
+        tag: `tara-self-test-${Date.now()}`,
+        url: '/beranda',
+        renotify: true,
+      });
+
+      try {
+        await webpush.sendNotification(
+          { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+          payload,
+          { TTL: 3600, urgency: 'high', topic: 'tara-self-test' }
+        );
+        return res.json({ ok: true, delivered: 1 });
+      } catch (err) {
+        const code = Number((err as { statusCode?: number })?.statusCode ?? 0);
+        if (code === 404 || code === 410) {
+          db.prepare('UPDATE push_subscriptions SET is_active = 0, updated_at = ? WHERE endpoint = ?').run(
+            Date.now(),
+            sub.endpoint
+          );
+        }
+        return res.status(502).json({ error: 'Server push browser menolak atau belum dapat dihubungi.' });
+      }
+    } catch (error) {
+      console.error('POST /api/push/test-self failed:', error);
+      return res.status(500).json({ error: 'Gagal mengirim uji push TARA.' });
     }
   });
 
